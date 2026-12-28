@@ -417,7 +417,9 @@ def test_compose_previews_becomes_healthy_and_stops_at_once(stack: Stack) -> Non
         assert "library: Movies (1 films)" in checked
         running.import_ratings("3.5", "2024-01-03T00:00:00Z")
         running.compose("run", "--rm", SERVICE, "sync", "--report", "/data/report.csv")
-        assert TITLE in (stack.clone / "data/report.csv").read_text(encoding="utf-8")
+        # Only the container's user may read the report.
+        report = running.compose("run", "--rm", "--entrypoint=cat", SERVICE, "/data/report.csv")
+        assert TITLE in report.stdout
         assert running.plex.writes == []
 
         container = running.up()
