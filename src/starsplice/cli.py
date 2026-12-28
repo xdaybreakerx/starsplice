@@ -22,6 +22,9 @@ from starsplice.run import Run, Settings, recorded, run_sync
 from starsplice.serve import hold_signals, problem, serve
 from starsplice.store import BindingError, check_database, open_store
 
+# Far longer than any token, so that the wrong file is noticed.
+TOKEN_FILE_LIMIT = 4096
+
 
 class SettingError(Exception):
     """A required setting is missing."""
@@ -162,7 +165,7 @@ def _tmdb_id(text: str) -> int:
 
 
 def _library() -> Library:
-    return Library(_setting("PLEX_URL"), _setting("PLEX_TOKEN"), _setting("PLEX_LIBRARY"))
+    return Library(_setting("PLEX_URL"), _token(), _setting("PLEX_LIBRARY"))
 
 
 def _settings() -> Settings:
@@ -170,7 +173,7 @@ def _settings() -> Settings:
     letterboxd_wins = _letterboxd_wins()
     return Settings(
         url=_setting("PLEX_URL"),
-        token=_setting("PLEX_TOKEN"),
+        token=_token(),
         library=_setting("PLEX_LIBRARY"),
         username=username,
         letterboxd_wins=letterboxd_wins,
@@ -216,6 +219,7 @@ def _serve() -> int:
         check_token(settings.token)
         apply = _apply_enabled()
         interval = _interval()
+        _check_writable(settings.database)
         try:
             check_database(settings.database)
         except OSError, sqlite3.Error:
@@ -225,10 +229,26 @@ def _serve() -> int:
         except Busy:
             problem("serve is already running on this database")
         except OSError:
-            problem("can't use the database's folder: check STARSPLICE_DB")
+            problem("can't use the database's folder: check the folder's owner and STARSPLICE_DB")
     except (SettingError, PlexError) as error:
         problem(str(error))
     return 1
+
+
+def _check_writable(database: Path) -> None:
+    """Fail before the first run if the database or its lock files couldn't be written."""
+    try:
+        database.parent.mkdir(parents=True, exist_ok=True)
+        usable = os.access(database.parent, os.W_OK | os.X_OK) and (
+            not database.exists() or os.access(database, os.R_OK | os.W_OK)
+        )
+    except OSError:
+        usable = False
+    if not usable:
+        raise SettingError(
+            "can't write the database: check the folder's owner, and that of the files in it"
+            " (STARSPLICE_DB)"
+        )
 
 
 def _check_url(url: str) -> None:
@@ -275,6 +295,41 @@ def _letterboxd_wins() -> bool:
 
 def _now() -> int:
     return int(time.time())
+
+
+def _token() -> str:
+    """Return the token from PLEX_TOKEN, or from the file that PLEX_TOKEN_FILE names."""
+    path = os.environ.get("PLEX_TOKEN_FILE", "").strip()
+    token = os.environ.get("PLEX_TOKEN", "").strip()
+    if path and token:
+        raise SettingError("set PLEX_TOKEN or PLEX_TOKEN_FILE, not both")
+    if path:
+        return _read_token(Path(path))
+    if not token:
+        raise SettingError("set PLEX_TOKEN or PLEX_TOKEN_FILE")
+    return token
+
+
+def _read_token(path: Path) -> str:
+    # No message holds the contents, or the path, which could be a token set by mistake.
+    try:
+        with path.open("rb") as file:
+            content = file.read(TOKEN_FILE_LIMIT + 1)
+    except OSError:
+        raise SettingError(
+            "can't read the file named by PLEX_TOKEN_FILE: check that it exists and who may read it"
+        ) from None
+    if len(content) > TOKEN_FILE_LIMIT:
+        raise SettingError("the file named by PLEX_TOKEN_FILE is too large to hold a token")
+    # Some editors start a file with a byte order mark.
+    token = content.decode("utf-8-sig", errors="replace").strip()
+    if not token:
+        raise SettingError("the file named by PLEX_TOKEN_FILE is empty")
+    if not (token.isascii() and token.isprintable()):
+        raise SettingError(
+            "the file named by PLEX_TOKEN_FILE has characters a token can't have: copy it again"
+        )
+    return token
 
 
 def _setting(name: str) -> str:

@@ -10,7 +10,7 @@ Read [.agents/skills/deliver/SKILL.md](.agents/skills/deliver/SKILL.md) for impl
 
 - Set up: `mise trust`, `mise install --locked actionlint gitleaks shellcheck uv zizmor`, `mise run setup`
 - While editing: `mise run fmt`, `mise run check`
-- Before pushing: `mise run verify`, which CI also runs
+- Before pushing: `mise run verify`, which CI also runs. It needs Docker, for the container test in `mise run smoke`
 - Dependencies: `uv add PACKAGE` or `uv add --dev PACKAGE`. Prefer the standard library.
 
 ## See it work

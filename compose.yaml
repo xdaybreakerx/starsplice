@@ -1,0 +1,38 @@
+# Starsplice with Docker Compose. See "Run it with Docker" in README.md.
+services:
+  starsplice:
+    # No image is published yet, so this builds one from this folder.
+    build: .
+    image: starsplice:local
+    # The user and group that own ./data and the secret file. Set STARSPLICE_USER in .env to
+    # change it, for example to 99:100 on Unraid.
+    user: "${STARSPLICE_USER:-1000:1000}"
+    restart: unless-stopped
+    environment:
+      # Your server's address as a container sees it, so not localhost.
+      PLEX_URL: "${PLEX_URL:?set PLEX_URL in .env}"
+      PLEX_LIBRARY: "${PLEX_LIBRARY:?set PLEX_LIBRARY in .env}"
+      PLEX_TOKEN_FILE: /run/secrets/plex_token
+      LETTERBOXD_USERNAME: "${LETTERBOXD_USERNAME:-}"
+      SYNC_INTERVAL_SECONDS: "${SYNC_INTERVAL_SECONDS:-}"
+      # preserve keeps a rating that you changed or cleared in Plex, or that Starsplice never
+      # wrote. letterboxd_wins replaces those ratings, and Plex keeps no copy of them.
+      CONFLICT_POLICY: preserve
+      # "false" only previews. Set "true" after you have checked a preview.
+      APPLY_ENABLED: "false"
+    secrets:
+      - plex_token
+    volumes:
+      - ./data:/data
+    # No ports: Starsplice only makes requests.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+secrets:
+  plex_token:
+    file: ./secrets/plex_token

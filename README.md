@@ -2,11 +2,88 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. On one real Plex server, a full export has been imported and written, and nothing but the ratings changed. `serve` has previewed there and read a real feed, but hasn't written to a real server yet. The container comes later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. On one real Plex server, a full export has been imported and written, and nothing but the ratings changed. `serve` has previewed there and read a real feed, but hasn't written to a real server yet. The container has only been tested against a fake Plex server, and no image is published yet. The [specification](docs/SPEC.md) describes version 1.
+
+You can [run it with Docker](#run-it-with-docker) or straight from a clone.
+
+## Run it with Docker
+
+You need Docker with Compose. No image is published yet, so Compose builds one from your clone.
+
+**1. Clone and set up.**
+
+```sh
+git clone https://github.com/xdaybreakerx/starsplice.git
+cd starsplice
+cp .env.example .env
+```
+
+In `.env`, set `PLEX_URL`, `PLEX_LIBRARY` and, if you want the feed, `LETTERBOXD_USERNAME`. `PLEX_URL` is your server's address as a container sees it. `localhost` won't work, so use an address such as `http://192.168.1.10:32400`, with your server's own.
+
+**2. Choose the user.** The container runs as user and group `1000:1000`. To use another, set `STARSPLICE_USER` in `.env`. On Unraid that is usually `99:100`.
+
+**3. Make the secret file and the data folder**, before you start anything. The token must be a Plex account token. These commands ask for it without showing it or keeping it in your shell history. Paste it and press Enter.
+
+```sh
+mkdir -p data secrets imports
+(umask 077; read -rs token; printf '%s\n' "$token" > secrets/plex_token)
+```
+
+The user from step 2 must own both, so that the container can write the folder and read the file. Use your own user and group here if they differ:
+
+```sh
+sudo chown -R 1000:1000 data secrets/plex_token
+```
+
+**4. Build and check the connection.**
+
+```sh
+docker compose build
+docker compose run --rm starsplice check
+```
+
+**5. Import your export.** Copy `ratings.csv` from the unzipped export into `imports`. Use the time in the name of the zip file.
+
+```sh
+docker compose run --rm -v "$PWD/imports:/imports:ro" starsplice \
+  import /imports/ratings.csv --exported-at 2026-12-28-04-27-utc
+```
+
+**6. Preview.** This never writes to Plex.
+
+```sh
+docker compose run --rm starsplice sync --report /data/report.csv
+```
+
+Read the counts and `data/report.csv`. The report holds your personal film ratings.
+
+**7. Start it.** It previews every hour and writes nothing.
+
+```sh
+docker compose up -d
+docker compose logs -f
+docker compose exec starsplice starsplice status
+```
+
+**8. Turn on writes.** When the preview is right, change `APPLY_ENABLED` to `"true"` in `compose.yaml`. Then run `docker compose up -d` again.
+
+`CONFLICT_POLICY` is also in `compose.yaml`. See [which ratings Starsplice may change](#which-ratings-starsplice-may-change) before you change it.
+
+**Back up `data`.** It holds the database. Stop the container, copy the folder somewhere private outside the clone, and start it again:
+
+```sh
+docker compose stop
+sudo cp -a data ~/starsplice-data-$(date +%F)
+docker compose start
+```
+
+**Update** with `git pull` and `docker compose up -d --build`. After you change `.env` or the token, run `docker compose up -d --force-recreate`.
+
+The rest of this page shows commands as `uv run starsplice …`. With Docker, type `docker compose run --rm starsplice …` instead.
 
 ## Set up
 
-You need [mise](https://mise.jdx.dev). It installs the other tools. From a clone of this repository:
+This is for running without Docker. You need [mise](https://mise.jdx.dev). It installs the other tools. From a clone of this repository:
 
 ```sh
 mise trust
@@ -16,7 +93,7 @@ mise run setup
 
 ## Run
 
-Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` must be a Plex account token, because plex.tv has to recognise it. The token decides whose ratings change.
+Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` must be a Plex account token, because plex.tv has to recognise it. The token decides whose ratings change. Instead of `PLEX_TOKEN`, you can set `PLEX_TOKEN_FILE` to a file that holds it. Setting both is an error.
 
 Starsplice contacts plex.tv to identify the account. Then it connects to `PLEX_URL` with the access token plex.tv gives that account for your server.
 
@@ -160,8 +237,10 @@ The CSV file has a row for each rating, and one more for each extra copy or ambi
 ```sh
 mise run fmt      # format the code
 mise run check    # formatting, lint, types and tests
-mise run verify   # everything CI runs, including the secret scan
+mise run verify   # everything CI runs, including the secret scan and the container test
 ```
+
+`verify` needs Docker. `mise run smoke` runs only the container test.
 
 ## Licence
 
