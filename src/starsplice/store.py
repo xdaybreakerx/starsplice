@@ -7,6 +7,13 @@ from pathlib import Path
 
 from starsplice.letterboxd import Rating
 
+OVERRIDES = """
+CREATE TABLE IF NOT EXISTS overrides (
+    uri TEXT PRIMARY KEY,
+    tmdb_id INTEGER NOT NULL CHECK (tmdb_id > 0)
+) STRICT
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ratings (
     uri TEXT PRIMARY KEY,
@@ -21,6 +28,7 @@ class Store:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
         connection.execute(SCHEMA)
+        connection.execute(OVERRIDES)
 
     def save(self, ratings: Iterable[Rating]) -> None:
         with self._connection:
@@ -36,6 +44,25 @@ class Store:
             "SELECT uri, title, year, score FROM ratings ORDER BY title, year, uri"
         )
         return [Rating(*row) for row in rows]
+
+    def has_rating(self, uri: str) -> bool:
+        row = self._connection.execute("SELECT 1 FROM ratings WHERE uri = ?", [uri]).fetchone()
+        return row is not None
+
+    def map(self, uri: str, tmdb_id: int) -> None:
+        with self._connection:
+            self._connection.execute(
+                "INSERT INTO overrides (uri, tmdb_id) VALUES (?, ?)"
+                " ON CONFLICT (uri) DO UPDATE SET tmdb_id = excluded.tmdb_id",
+                [uri, tmdb_id],
+            )
+
+    def unmap(self, uri: str) -> None:
+        with self._connection:
+            self._connection.execute("DELETE FROM overrides WHERE uri = ?", [uri])
+
+    def overrides(self) -> dict[str, int]:
+        return dict(self._connection.execute("SELECT uri, tmdb_id FROM overrides"))
 
 
 @contextmanager

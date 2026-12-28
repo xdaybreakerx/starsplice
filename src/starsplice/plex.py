@@ -14,6 +14,8 @@ from plexapi.server import PlexServer
 from plexapi.video import Movie
 from requests import RequestException
 
+from starsplice.matching import Film
+
 
 class PlexError(Exception):
     """Plex can't be used. The message is safe to show: it has no token or address."""
@@ -140,15 +142,38 @@ class Library:
         with _safe_errors():
             return int(self._section.totalSize)
 
-    def films(self) -> list[Movie]:
+    def films(self) -> dict[Film, Movie]:
+        """List every film once, with what PlexAPI needs to rate it."""
         with _safe_errors():
-            return list(self._section.all())  # type: ignore[no-untyped-call]
+            movies = self._section.all()  # type: ignore[no-untyped-call]
+            for movie in movies:
+                # Otherwise PlexAPI sends a request whenever it's asked for an empty field.
+                movie._autoReload = False
+            return {_film(movie): movie for movie in movies}
+
+
+def _film(movie: Movie) -> Film:
+    ids = (guid.id.removeprefix("tmdb://") for guid in movie.guids if guid.id.startswith("tmdb://"))
+    return Film(
+        key=int(movie.ratingKey),
+        title=movie.title or "",
+        year=movie.year,
+        original_title=movie.originalTitle,
+        edition=movie.editionTitle,
+        tmdb_id=next((int(found) for found in ids if found.isdigit()), None),
+    )
 
 
 def current_score(film: Movie) -> float | None:
     with _safe_errors():
         score = film.userRating
     return None if score is None else float(score)
+
+
+def reread(film: Movie) -> None:
+    """Ask Plex for one film again."""
+    with _safe_errors():
+        film.reload()  # type: ignore[no-untyped-call]
 
 
 def rate(film: Movie, score: int) -> None:

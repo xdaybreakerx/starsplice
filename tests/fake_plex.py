@@ -28,14 +28,30 @@ Reply = tuple[int, str]
 class Film:
     key: int
     title: str
-    year: int
+    year: int | None
     rating: float | None = None
+    tmdb_id: int | None = None
+    original_title: str | None = None
+    edition: str | None = None
 
-    def xml(self) -> str:
-        rating = "" if self.rating is None else f' userRating="{self.rating}"'
+    def xml(self, *, guids: bool) -> str:
+        optional = {
+            "year": self.year,
+            "userRating": self.rating,
+            "originalTitle": self.original_title,
+            "editionTitle": self.edition,
+        }
+        attributes = "".join(
+            f" {name}={quoteattr(str(value))}"
+            for name, value in optional.items()
+            if value is not None
+        )
+        children = ""
+        if guids and self.tmdb_id is not None:
+            children = f'<Guid id="imdb://tt{self.key}"/><Guid id="tmdb://{self.tmdb_id}"/>'
         return (
             f'<Video ratingKey="{self.key}" key="/library/metadata/{self.key}" type="movie"'
-            f' title={quoteattr(self.title)} year="{self.year}"{rating}/>'
+            f" title={quoteattr(self.title)}{attributes}>{children}</Video>"
         )
 
 
@@ -49,6 +65,10 @@ class FakePlex:
     # Everything the Plex server was sent, to look for a token that shouldn't be there.
     received: list[str] = field(default_factory=list)
     ignore_writes: bool = False
+    # Ratings keys whose writes fail.
+    failing_writes: set[int] = field(default_factory=set)
+    # Ratings given elsewhere after the list of films was sent, seen when one film is read.
+    rated_meanwhile: dict[int, float] = field(default_factory=dict)
     # What plex.tv says about the account's access to this server.
     owned: bool = True
     resource_id: str = "fake-server"
@@ -81,6 +101,8 @@ class FakePlex:
         if (method, url.path) == ("PUT", "/:/rate"):
             query = parse_qs(url.query)
             film = next(film for film in self.films if str(film.key) == query["key"][0])
+            if film.key in self.failing_writes:
+                return 500, ""
             if not self.ignore_writes:
                 film.rating = float(query["rating"][0])
             return 200, ""
@@ -102,11 +124,14 @@ class FakePlex:
             )
             return 200, f"<MediaContainer>{sections}</MediaContainer>"
         films = self.films
+        guids = parse_qs(url.query).get("includeGuids") == ["1"]
         if url.path.startswith("/library/metadata/"):
             films = [film for film in films if url.path.endswith(f"/{film.key}")]
+            for film in films:
+                film.rating = self.rated_meanwhile.pop(film.key, film.rating)
         elif url.path != "/library/sections/1/all":
             return 404, ""
-        videos = "".join(film.xml() for film in films)
+        videos = "".join(film.xml(guids=guids) for film in films)
         size = len(films)
         return 200, f'<MediaContainer size="{size}" totalSize="{size}">{videos}</MediaContainer>'
 

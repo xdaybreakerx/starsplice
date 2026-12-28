@@ -17,8 +17,8 @@ Starsplice is a small, open-source, self-hosted command-line tool and Docker con
 | Target | One Plex server, one film library and one account per instance |
 | Account | Ratings belong to the account of the Plex account token. Starsplice identifies it with plex.tv and connects with that account's access token for the server. There is no user switching. `check` shows the account and whether it owns the server or has shared access |
 | Scale | Letterboxd 0.5–5 stars become Plex 1–10. Stored as whole half-stars |
-| Matching | Exact TMDB ID for RSS. Exact normalised title and year for the CSV. Never a fuzzy or title-only match |
-| Several copies | Every copy with the same TMDB ID in the chosen library gets the rating |
+| Matching | Exact TMDB ID for RSS. For the CSV, the steps in item 4. Never a similar-title or title-only match |
+| Several copies | Every copy with the same TMDB ID in the chosen library gets the rating. The conflict policy covers them together: with `preserve`, a differing rating on one copy stops every write |
 | Conflicts | `CONFLICT_POLICY=preserve` (default) keeps a differing Plex rating and reports it. `letterboxd_wins` replaces it |
 | Writes | Off by default. `sync --apply` allows one run, `APPLY_ENABLED=true` allows unattended runs |
 | Removed ratings | Never cleared from Plex |
@@ -44,7 +44,13 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
 1. **Import** `ratings.csv`. Check the header and each row, report rejected rows and keep the valid ones. Importing the same file again changes nothing.
 2. **Poll** the feed every 60 minutes by default. Use the rated films and skip everything else. A missing rating or entry is never a deletion. A failed or malformed response changes no stored rating. Warn when no viewing overlaps the previous poll, because some may have been missed.
 3. **Order** competing ratings with one rule: the later of the CSV export time and the feed entry time wins. A changed score on a known feed entry counts from when it was first seen.
-4. **Match** films as decided above. Report missing and ambiguous films, keep their ratings and try again on each sync. Accept a user's mapping to a TMDB ID for a film that can't be matched.
+4. **Match** each rating by the first of these steps that finds a film:
+    1. The user's mapping of the film's link to a TMDB ID. If that ID isn't in the library, the film is missing.
+    2. The same normalised title and year.
+    3. The same year, and the same title once punctuation, symbols and spaces are removed. Plex's title and original title both count.
+    4. The same comparison, with a year that differs by exactly one, for films with a TMDB ID. Count these matches separately.
+
+    Films with different TMDB IDs found by one step are ambiguous. A film without an ID counts on its own. If two ratings lead to one film, the earlier step wins and a tie writes neither. Report missing and ambiguous films, keep their ratings and try again on each sync.
 5. **Compare** with Plex before every write. An equal rating needs no write. Update a rating Starsplice wrote earlier only if it is still the value it wrote, unless the policy is `letterboxd_wins`.
 6. **Verify** each write by reading it back. After a timeout or crash, read Plex before trying again.
 7. **Preview** by default. A preview never writes to Plex and never records a rating as applied.
