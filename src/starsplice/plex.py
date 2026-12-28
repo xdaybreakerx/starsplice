@@ -1,10 +1,15 @@
-"""Read and rate films in one Plex library."""
+"""Read and rate films in one Plex library, as an account that plex.tv has identified."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from xml.etree import ElementTree
 
-from plexapi.exceptions import NotFound, PlexApiException, Unauthorized
+import requests
+from plexapi import TIMEOUT
+from plexapi.exceptions import PlexApiException, Unauthorized
 from plexapi.library import MovieSection
+from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
 from plexapi.video import Movie
 from requests import RequestException
@@ -14,27 +19,126 @@ class PlexError(Exception):
     """Plex can't be used. The message is safe to show: it has no token or address."""
 
 
+@dataclass(frozen=True)
+class _Failures:
+    """What to say about one service when a request to it fails."""
+
+    unreachable: str
+    unauthorized: str
+    refused: str
+    unreadable: str
+
+
+PLEX = _Failures(
+    unreachable="can't reach the Plex server: check PLEX_URL and that the server is running",
+    unauthorized="the Plex server rejected the access token from plex.tv:"
+    " check that this account still has access",
+    refused="the Plex server refused the request: check what this account may access",
+    unreadable="the Plex server sent an answer starsplice can't read: check PLEX_URL",
+)
+PLEX_TV = _Failures(
+    unreachable="can't reach plex.tv: check the internet connection and try again",
+    unauthorized="plex.tv rejected PLEX_TOKEN: set it to a Plex account token",
+    refused="plex.tv refused the request: check PLEX_TOKEN or try again later",
+    unreadable="plex.tv sent an answer starsplice can't read: check PLEX_TOKEN or try again later",
+)
+
+
 @contextmanager
-def _safe_errors() -> Iterator[None]:
+def _safe_errors(failures: _Failures = PLEX) -> Iterator[None]:
+    # The original messages can hold a token or an address, so none is passed on.
     try:
         yield
+    except PlexError:
+        raise
     except Unauthorized as error:
-        raise PlexError("Plex rejected the token") from error
-    except (PlexApiException, RequestException) as error:
-        raise PlexError(f"the request to Plex failed ({type(error).__name__})") from error
+        raise PlexError(failures.unauthorized) from error
+    except PlexApiException as error:
+        raise PlexError(failures.refused) from error
+    except RequestException as error:
+        raise PlexError(failures.unreachable) from error
+    except Exception as error:
+        raise PlexError(failures.unreadable) from error
+
+
+@dataclass(frozen=True)
+class _Access:
+    server_name: str
+    account_name: str
+    owned: bool
+    token: str
+
+
+def _get(url: str, path: str) -> requests.Response:
+    """Ask the Plex server without a token."""
+    with _safe_errors():
+        return requests.get(url.rstrip("/") + path, timeout=TIMEOUT, allow_redirects=False)
+
+
+def _machine_identifier(url: str) -> str:
+    response = _get(url, "/identity")
+    with _safe_errors():
+        identifier = (
+            ElementTree.fromstring(response.content).get("machineIdentifier")
+            if response.status_code == 200
+            else None
+        )
+    if not identifier:
+        raise PlexError("PLEX_URL doesn't answer like a Plex server: check the address")
+    return identifier
+
+
+def _access(token: str, machine_identifier: str) -> _Access:
+    if not (token.isascii() and token.isprintable()):
+        raise PlexError("PLEX_TOKEN has characters a token can't have: copy it again")
+    with _safe_errors(PLEX_TV):
+        account = MyPlexAccount(token=token)  # type: ignore[no-untyped-call]
+        for resource in account.resources():  # type: ignore[no-untyped-call]
+            if resource.clientIdentifier != machine_identifier:
+                continue
+            # PlexAPI would replace an empty token with one from its own config file.
+            if not resource.accessToken:
+                raise PlexError("plex.tv gave no access token for this server: try again later")
+            return _Access(
+                server_name=resource.name,
+                account_name=account.username or account.title,
+                owned=bool(resource.owned),
+                token=resource.accessToken,
+            )
+    raise PlexError(
+        "this account has no access to this server:"
+        " check PLEX_URL, or use the token of an account that has access"
+    )
 
 
 class Library:
     def __init__(self, url: str, token: str, name: str) -> None:
+        access = _access(token, _machine_identifier(url))
+        # A server that lets this network in without sign-in may treat any request as the owner's.
+        if not access.owned and _get(url, "/library/sections").status_code != 401:
+            raise PlexError(
+                "this server allows access without sign-in from here, so ratings could go to the"
+                " owner's account: ask the owner to require sign-in for this network"
+            )
         with _safe_errors():
-            library = PlexServer(url, token).library  # type: ignore[no-untyped-call]
-            try:
-                section = library.section(name)
-            except NotFound as error:
-                raise PlexError("PLEX_LIBRARY doesn't name a library on this server") from error
-        if not isinstance(section, MovieSection):
-            raise PlexError("PLEX_LIBRARY is not a film library")
-        self._section = section
+            sections = PlexServer(url, access.token).library.sections()  # type: ignore[no-untyped-call]
+        wanted = name.strip().lower()
+        matches = [section for section in sections if section.title.strip().lower() == wanted]
+        if not matches:
+            raise PlexError("no library named PLEX_LIBRARY is visible to this account: check it")
+        if len(matches) > 1:
+            raise PlexError("more than one library is named PLEX_LIBRARY: rename all but one")
+        if not isinstance(matches[0], MovieSection):
+            raise PlexError("PLEX_LIBRARY is not a film library: name a film library")
+        self._section = matches[0]
+        self.name: str = self._section.title
+        self.server_name = access.server_name
+        self.account_name = access.account_name
+        self.owned = access.owned
+
+    def film_count(self) -> int:
+        with _safe_errors():
+            return int(self._section.totalSize)
 
     def films(self) -> list[Movie]:
         with _safe_errors():

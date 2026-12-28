@@ -2,7 +2,7 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can import a Letterboxd export, preview the matches and write ratings to films that have none in Plex. It hasn't been tried on a real Plex server yet. The RSS feed, unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, preview the matches and write ratings to films that have none in Plex. It hasn't been tried on a real Plex server yet. The RSS feed, unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
 
 ## Set up
 
@@ -16,7 +16,19 @@ mise run setup
 
 ## Run
 
-Export your data from Letterboxd's settings and unzip it. Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` decides whose ratings change: they belong to the account the token came from.
+Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` must be a Plex account token. A server's own access token won't work. The token decides whose ratings change.
+
+Starsplice contacts plex.tv to identify the account. Then it connects to `PLEX_URL` with the access token plex.tv gives that account for your server.
+
+Check the connection first. It shows the server, the library, the account and whether the account owns the server or has shared access. It writes nothing.
+
+```sh
+uv run starsplice check
+```
+
+If you don't own the server, it must require sign-in from where you run Starsplice. Otherwise Starsplice stops, because ratings could go to the owner's account.
+
+Then export your data from Letterboxd's settings, unzip it, import and sync:
 
 ```sh
 uv run starsplice import path/to/ratings.csv

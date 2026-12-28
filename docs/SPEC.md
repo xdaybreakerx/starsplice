@@ -15,7 +15,7 @@ Starsplice is a small, open-source, self-hosted command-line tool and Docker con
 | Direction | Letterboxd to Plex only |
 | Sources | The user's exported `ratings.csv` and their public RSS feed. Never a password, cookie, private API or scraped page |
 | Target | One Plex server, one film library and one account per instance |
-| Account | Ratings belong to the account whose token is used. There is no user switching. `check` shows which account that is |
+| Account | Ratings belong to the account of the Plex account token. Starsplice identifies it with plex.tv and connects with that account's access token for the server. There is no user switching. `check` shows the account and whether it owns the server or has shared access |
 | Scale | Letterboxd 0.5–5 stars become Plex 1–10. Stored as whole half-stars |
 | Matching | Exact TMDB ID for RSS. Exact normalised title and year for the CSV. Never a fuzzy or title-only match |
 | Several copies | Every copy with the same TMDB ID in the chosen library gets the rating |
@@ -50,7 +50,7 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
 7. **Preview** by default. A preview never writes to Plex and never records a rating as applied.
 8. **Report** counts of written, unchanged, missing, ambiguous, conflicting and failed ratings, with a CSV or JSON report on request. `status` shows the last successful poll and sync.
 9. **Protect privacy.** Routine logs hold no tokens or film titles. There is no telemetry.
-10. **Fail closed** on an invalid token, the wrong library or a different server or account from the one the database was created for.
+10. **Fail closed** on a token plex.tv rejects, an account without access to the server, a shared account on a server that allows access without sign-in, a missing, repeated or non-film library, and a different server or account from the one the database was created for.
 11. **Run unattended** with `serve`: one process at a time per database, clean shutdown on SIGTERM, and retries with a limit.
 12. **Ship** a non-root container without published ports, with a Compose example. The token comes from a file or an environment variable.
 

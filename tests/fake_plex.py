@@ -1,14 +1,27 @@
-"""A small Plex server that speaks HTTP and records every request."""
+"""A small Plex server and plex.tv that speak HTTP and record every request.
 
+Also runs the installed command against them.
+"""
+
+import os
+import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from xml.sax.saxutils import quoteattr
 
-TOKEN = "synthetic-token"
+ACCOUNT_TOKEN = "synthetic-account-token"
+SERVER_TOKEN = "synthetic-server-token"
+ACCOUNT_NAME = "invented-viewer"
+SERVER_NAME = "Invented Server"
+REDIRECT = Path(__file__).parent / "redirect"
+
+Reply = tuple[int, str]
 
 
 @dataclass
@@ -30,16 +43,41 @@ class Film:
 class FakePlex:
     films: list[Film]
     url: str = ""
+    tv_url: str = ""
     requests: list[tuple[str, str]] = field(default_factory=list)
+    tv_requests: list[tuple[str, str]] = field(default_factory=list)
+    # Everything the Plex server was sent, to look for a token that shouldn't be there.
+    received: list[str] = field(default_factory=list)
     ignore_writes: bool = False
+    # What plex.tv says about the account's access to this server.
+    owned: bool = True
+    resource_id: str = "fake-server"
+    access_token: str = SERVER_TOKEN
+    # The server treats a request without a token as the owner's.
+    open_access: bool = False
+    # A status for every signed-in request but /identity, such as 403.
+    refuse: int | None = None
+    libraries: list[tuple[str, str]] = field(
+        default_factory=lambda: [("movie", "Movies"), ("show", "Shows")]
+    )
 
     @property
     def writes(self) -> list[str]:
         return [path for method, path in self.requests if method != "GET"]
 
-    def respond(self, method: str, target: str) -> tuple[int, str]:
+    def respond(self, method: str, target: str, headers: Message[str, str]) -> Reply:
         self.requests.append((method, target))
+        self.received.append(f"{target} {dict(headers)}")
         url = urlsplit(target)
+        if (method, url.path) == ("GET", "/identity"):
+            return 200, '<MediaContainer machineIdentifier="fake-server" version="1.0"/>'
+        token = headers.get("X-Plex-Token")
+        # The account token is accepted too, so only a test of what was sent can catch a leak.
+        accepted = token in (SERVER_TOKEN, ACCOUNT_TOKEN)
+        if not accepted and not (token is None and self.open_access):
+            return 401, ""
+        if self.refuse:
+            return self.refuse, ""
         if (method, url.path) == ("PUT", "/:/rate"):
             query = parse_qs(url.query)
             film = next(film for film in self.films if str(film.key) == query["key"][0])
@@ -49,14 +87,20 @@ class FakePlex:
         if method != "GET":
             return 405, ""
         if url.path == "/":
-            return 200, '<MediaContainer machineIdentifier="fake" version="1.0"/>'
-        if url.path == "/library":
-            return 200, '<MediaContainer identifier="com.plexapp.plugins.library"/>'
-        if url.path == "/library/sections":
             return 200, (
-                '<MediaContainer><Directory key="1" type="movie" title="Movies"/>'
-                '<Directory key="2" type="show" title="Shows"/></MediaContainer>'
+                '<MediaContainer machineIdentifier="fake-server" version="1.0"'
+                ' friendlyName="Server Said Name" myPlexUsername="the-owner"/>'
             )
+        if url.path == "/library":
+            if not self.owned:
+                return 403, ""
+            return 200, '<MediaContainer identifier="com.plexapp.plugins.library"/>'
+        if url.path.rstrip("/") == "/library/sections":
+            sections = "".join(
+                f'<Directory key="{key}" type="{kind}" title={quoteattr(title)}/>'
+                for key, (kind, title) in enumerate(self.libraries, start=1)
+            )
+            return 200, f"<MediaContainer>{sections}</MediaContainer>"
         films = self.films
         if url.path.startswith("/library/metadata/"):
             films = [film for film in films if url.path.endswith(f"/{film.key}")]
@@ -66,17 +110,35 @@ class FakePlex:
         size = len(films)
         return 200, f'<MediaContainer size="{size}" totalSize="{size}">{videos}</MediaContainer>'
 
+    def respond_tv(self, method: str, target: str, headers: Message[str, str]) -> Reply:
+        self.tv_requests.append((method, target))
+        if headers.get("X-Plex-Token") != ACCOUNT_TOKEN:
+            return 401, ""
+        path = urlsplit(target).path
+        if (method, path) == ("GET", "/api/v2/user"):
+            return 200, (
+                f'<user username="{ACCOUNT_NAME}" title="{ACCOUNT_NAME}"'
+                f' authToken="{ACCOUNT_TOKEN}" scrobbleTypes="1">'
+                '<subscription active="0"/><profile/></user>'
+            )
+        if (method, path) == ("GET", "/api/v2/resources"):
+            return 200, (
+                "<resources>"
+                '<resource name="Another Server" clientIdentifier="another-server"'
+                ' accessToken="another-token" owned="1" provides="server"/>'
+                f'<resource name="{SERVER_NAME}" clientIdentifier="{self.resource_id}"'
+                f' accessToken="{self.access_token}" owned="{int(self.owned)}" provides="server">'
+                '<connections><connection uri="http://192.0.2.1:32400"/></connections>'
+                "</resource></resources>"
+            )
+        return 404, ""
+
 
 @contextmanager
-def fake_plex(*films: Film) -> Iterator[FakePlex]:
-    plex = FakePlex(list(films))
-
+def _serve(respond: Callable[[str, str, Message[str, str]], Reply]) -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def reply(self) -> None:
-            if self.headers.get("X-Plex-Token") == TOKEN:
-                status, body = plex.respond(self.command, self.path)
-            else:
-                status, body = 401, ""
+            status, body = respond(self.command, self.path, self.headers)
             self.send_response(status)
             self.send_header("Content-Length", str(len(body.encode())))
             self.end_headers()
@@ -88,12 +150,41 @@ def fake_plex(*films: Film) -> Iterator[FakePlex]:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    plex.url = f"http://127.0.0.1:{server.server_port}"
-    thread = threading.Thread(target=server.serve_forever)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     try:
-        yield plex
+        yield f"http://127.0.0.1:{server.server_port}"
     finally:
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@contextmanager
+def fake_plex(*films: Film) -> Iterator[FakePlex]:
+    plex = FakePlex(list(films))
+    with _serve(plex.respond) as plex.url, _serve(plex.respond_tv) as plex.tv_url:
+        yield plex
+
+
+def environment(tmp_path: Path, plex: FakePlex | None = None) -> dict[str, str]:
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(REDIRECT),
+        "NO_PROXY": "*",
+        "FAKE_PLEX_TV": plex.tv_url if plex else "http://127.0.0.1:1",
+        "PLEX_URL": plex.url if plex else "",
+        "PLEX_TOKEN": ACCOUNT_TOKEN,
+        "PLEX_LIBRARY": "Movies",
+        "STARSPLICE_DB": str(tmp_path / "state" / "starsplice.db"),
+    }
+
+
+def run(
+    tmp_path: Path, *args: str, plex: FakePlex | None = None, **changes: str
+) -> subprocess.CompletedProcess[str]:
+    env = environment(tmp_path, plex) | changes
+    return subprocess.run(
+        ["starsplice", *args], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=60
+    )
