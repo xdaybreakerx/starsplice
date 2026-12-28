@@ -82,7 +82,12 @@ def test_sync_names_the_account_once_and_never_sends_its_token(tmp_path: Path) -
     with fake_plex(*films()) as plex:
         plex.owned = False
         (tmp_path / "ratings.csv").write_text(FILM, encoding="utf-8")
-        assert run(tmp_path, "import", "ratings.csv").returncode == 0
+        assert (
+            run(
+                tmp_path, "import", "ratings.csv", "--exported-at", "2024-01-03T00:00:00Z"
+            ).returncode
+            == 0
+        )
 
         for args in (["sync"], ["sync", "--apply"]):
             result = run(tmp_path, *args, plex=plex)
@@ -190,7 +195,12 @@ def test_each_failure_is_one_clear_line_and_writes_nothing(
 ) -> None:
     with fake_plex(*films()) as plex:
         (tmp_path / "ratings.csv").write_text(FILM, encoding="utf-8")
-        assert run(tmp_path, "import", "ratings.csv").returncode == 0
+        assert (
+            run(
+                tmp_path, "import", "ratings.csv", "--exported-at", "2024-01-03T00:00:00Z"
+            ).returncode
+            == 0
+        )
         change(plex)
         result = run(tmp_path, *args, plex=plex, **settings)
 

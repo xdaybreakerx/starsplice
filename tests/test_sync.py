@@ -13,7 +13,7 @@ ROW = "2024-01-02,An Invented Film,2001,https://boxd.it/test1,3.5\n"
 def import_csv(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
     path = tmp_path / "ratings.csv"
     path.write_text(text, encoding="utf-8")
-    return run(tmp_path, "import", str(path))
+    return run(tmp_path, "import", str(path), "--exported-at", "2024-01-03T00:00:00Z")
 
 
 def test_rating_reaches_plex_once_and_only_when_applied(tmp_path: Path) -> None:

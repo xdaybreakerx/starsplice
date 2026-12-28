@@ -2,7 +2,7 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, preview the matches and write ratings to films that have none in Plex. `check` and a preview have been tried on a real Plex server. Writes haven't. The RSS feed, unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches and write ratings to films that have none in Plex. `check` and a preview have been tried on a real Plex server. Writes haven't. The feed has only been tried against invented data. Unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
 
 ## Set up
 
@@ -31,25 +31,48 @@ If you don't own the server, it must require sign-in from where you run Starspli
 Then export your data from Letterboxd's settings, unzip it, import and sync:
 
 ```sh
-uv run starsplice import path/to/ratings.csv
+uv run starsplice import path/to/ratings.csv --exported-at 2026-12-28-04-27-utc
 uv run starsplice sync           # preview, never writes
 uv run starsplice sync --apply   # write the ratings
 ```
 
+`--exported-at` says when the export was made. The time is in the name of the zip file Letterboxd gave you. You can also write it with a timezone, such as `2026-12-28T17:27+13:00`.
+
 Films that are missing, ambiguous or already rated differently are counted and left alone. Ratings are stored in `data/starsplice.db` unless `STARSPLICE_DB` says otherwise.
+
+## Read new ratings from the feed
+
+Set `LETTERBOXD_USERNAME` to your Letterboxd username. Then `sync` reads your public RSS feed first, so a film you rate in your diary reaches Plex without a new export. A preview reads the feed too, and saves what it read in the database. It still writes nothing to Plex. Check the username and the preview: a wrong username that exists would store someone else's ratings.
+
+If the feed can't be read, `sync` carries on with the ratings it already has and exits with status 1.
+
+The feed only holds your 10 most recent viewings. It can't show:
+
+- ratings you gave without a diary entry
+- edits to entries that have left the feed
+- removed ratings or entries
+
+Import a new export for the first two. Starsplice never removes a rating. If it warns that ratings may have been missed, import a new export to fill the gap.
+
+## Which rating counts
+
+The latest one. A rating from an export counts from the export time. A diary entry counts from when it was published. If you change or add its score later, it counts from when Starsplice first saw that. An older export never replaces a newer one.
+
+An export and a diary entry are the same film if the title and year are exactly equal and nothing else could be meant. Your mapping joins them too. If the two can't be joined but lead to the same Plex film, their scores must agree. If they don't, nothing is written, and you can use `map` to say which film is which. If the latest ratings of one film differ and have the same time, nothing is written.
 
 ## How films are matched
 
 Starsplice tries these in order and stops at the first that finds a film:
 
 1. Your own mapping (see below).
-2. The same title and year.
-3. The same year, ignoring punctuation, symbols and spaces. Plex's original title counts too.
-4. The same comparison, with a year that differs by one.
+2. For a film in your feed, the TMDB ID the feed gives. If it isn't in your library, the film is missing, and no title is tried.
+3. The same title and year.
+4. The same year, ignoring punctuation, symbols and spaces. Plex's original title counts too.
+5. The same comparison, with a year that differs by one.
 
 The one-year rule only applies when no film fits in the exact year, and only to films Plex has a TMDB ID for. A difference of two or more years never matches. The summary counts these matches on their own line, so check them in the report before writing.
 
-If two different films fit equally well, the rating is ambiguous and nothing is written. If two ratings lead to one film, the stricter match wins. A tie writes neither.
+If two different films fit equally well, the rating is ambiguous and nothing is written. If two ratings from your export lead to one film, the stricter match wins. A tie writes neither.
 
 Every copy of a film with the same TMDB ID gets the rating, such as two editions. If one copy already has a different rating, none is written.
 
@@ -70,7 +93,7 @@ A mapped film is only looked for by that ID. If it isn't in your library, the ra
 uv run starsplice sync --report report.csv
 ```
 
-The CSV file has a row for each rating, and one more for each extra copy or ambiguous film. It shows the result, the reason, and what Plex has. `score` and `plex_rating` use Plex's scale of 1 to 10. It works with `--apply` too. It replaces an earlier report, but never any other file.
+The CSV file has a row for each rating, and one more for each extra copy or ambiguous film. It shows the result, the reason, what Plex has, and in `source` whether the rating came from the `csv` or the `feed`. A film known only from the feed has no link. `score` and `plex_rating` use Plex's scale of 1 to 10. It works with `--apply` too. It replaces an earlier report, but never any other file.
 
 **The report holds your personal film ratings.** Don't share it or commit it.
 

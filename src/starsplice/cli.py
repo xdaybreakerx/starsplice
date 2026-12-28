@@ -2,23 +2,31 @@
 
 import argparse
 import os
+import re
 import sqlite3
 import sys
+import time
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 
+from starsplice.feed import FeedError, fetch_feed
 from starsplice.letterboxd import NotAnExport, read_ratings
 from starsplice.plex import Library, PlexError
+from starsplice.ratings import combine, parse_export_time
 from starsplice.report import ReportError, open_report, write_report
-from starsplice.store import open_store
+from starsplice.store import Store, open_store
 from starsplice.sync import OUTCOMES, sync
 
 
 class SettingError(Exception):
     """A required setting is missing."""
+
+
+class ExportTimeError(Exception):
+    """The export time is missing or unusable."""
 
 
 class MappingError(Exception):
@@ -35,6 +43,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     importer = commands.add_parser("import", help="store the ratings from a Letterboxd export")
     importer.add_argument("path", type=Path, help="ratings.csv from the unzipped export")
+    importer.add_argument(
+        "--exported-at",
+        metavar="TIME",
+        help="when the export was made, from the zip file's name (required)",
+    )
     commands.add_parser("check", help="show the Plex server, library and account, without writing")
     syncer = commands.add_parser("sync", help="preview the ratings Plex would get")
     syncer.add_argument("--apply", action="store_true", help="write the ratings to Plex")
@@ -46,7 +59,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "import":
-            return _import(arguments.path)
+            return _import(arguments.path, arguments.exported_at)
         if arguments.command == "check":
             return _check()
         if arguments.command == "map":
@@ -54,6 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _sync(apply=arguments.apply, report=arguments.report)
     except (
         SettingError,
+        ExportTimeError,
         MappingError,
         NotAnExport,
         PlexError,
@@ -66,16 +80,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
 
-def _import(path: Path) -> int:
+def _import(path: Path, exported_at: str | None) -> int:
+    exported = _exported_at(exported_at)
     with path.open(encoding="utf-8-sig", newline="") as lines:
         ratings, rejected = read_ratings(lines)
     with open_store(_database()) as store:
-        store.save(ratings)
+        store.save(ratings, exported)
     print(f"imported: {len(ratings)}")
     print(f"rejected: {len(rejected)}")
     for message in rejected:
         print(f"starsplice: {message}", file=sys.stderr)
     return 1 if rejected else 0
+
+
+def _exported_at(text: str | None) -> int:
+    where = (
+        "it's in the name of the zip file from Letterboxd, such as"
+        " --exported-at 2026-12-28-04-27-utc"
+    )
+    if text is None:
+        raise ExportTimeError(f"give --exported-at, the time of the export: {where}")
+    try:
+        return parse_export_time(text, _now())
+    except ValueError as error:
+        raise ExportTimeError(f"--exported-at {error}: {where}") from error
 
 
 def _check() -> int:
@@ -117,12 +145,23 @@ def _library() -> Library:
 
 
 def _sync(*, apply: bool, report: Path | None) -> int:
+    username = _username()
     library = _library()
+    feed_failed = False
     # The report is opened first, so that a bad path stops the run before any write.
     with open_report(report) if report else nullcontext() as file:
         print(f"account: {library.account_name}")
         with open_store(_database()) as store:
-            results = sync(store.ratings(), library, store.overrides(), apply=apply)
+            changed = None
+            if username:
+                try:
+                    changed = _poll(username, store)
+                except FeedError as error:
+                    feed_failed = True
+                    print(f"starsplice: {error}", file=sys.stderr)
+            overrides = store.overrides()
+            ratings = combine(store.ratings(), store.feed_ratings(), overrides)
+            results = sync(ratings, library, overrides, apply=apply)
         counts = Counter(result.outcome for result in results)
         if not apply:
             print("Preview only. Nothing was written to Plex. Use --apply to write.")
@@ -131,9 +170,39 @@ def _sync(*, apply: bool, report: Path | None) -> int:
                 print(f"{outcome}: {counts[outcome]}")
         near = sum(result.year_differs for result in results)
         print(f"matched with a year that differs by one: {near}")
+        if changed is not None:
+            print(f"new or changed feed ratings: {changed}")
         if file:
             write_report(file, results)
-    return 1 if counts["failed"] else 0
+    return 1 if counts["failed"] or feed_failed else 0
+
+
+def _username() -> str:
+    """Return the Letterboxd username, or nothing if the feed isn't wanted."""
+    name = os.environ.get("LETTERBOXD_USERNAME", "").strip()
+    if name and not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise SettingError("LETTERBOXD_USERNAME may hold only letters, digits and underscores")
+    return name
+
+
+def _poll(username: str, store: Store) -> int:
+    """Read the feed and store it. Return the number of new or changed ratings."""
+    feed = fetch_feed(username)
+    saved = store.save_poll(feed.viewings, feed.guids, _now())
+    if feed.malformed:
+        entries = "entry that is" if feed.malformed == 1 else "entries that are"
+        print(f"starsplice: skipped {feed.malformed} feed {entries} malformed", file=sys.stderr)
+    if saved.gap:
+        print(
+            "starsplice: some ratings may have been missed since the last poll:"
+            " import a new CSV to fill the gap",
+            file=sys.stderr,
+        )
+    return saved.changed
+
+
+def _now() -> int:
+    return int(time.time())
 
 
 def _setting(name: str) -> str:
