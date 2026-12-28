@@ -70,7 +70,7 @@ A mapped film is only looked for by that ID. If it isn't in your library, the ra
 uv run starsplice sync --report report.csv
 ```
 
-The CSV file has a row for each rating, and one more for each extra copy or ambiguous film. It shows the result, the reason, and what Plex has. `score` and `plex_rating` use Plex's scale of 1 to 10. It works with `--apply` too.
+The CSV file has a row for each rating, and one more for each extra copy or ambiguous film. It shows the result, the reason, and what Plex has. `score` and `plex_rating` use Plex's scale of 1 to 10. It works with `--apply` too. It replaces an earlier report, but never any other file.
 
 **The report holds your personal film ratings.** Don't share it or commit it.
 

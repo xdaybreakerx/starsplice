@@ -437,15 +437,38 @@ def test_a_report_that_cannot_be_written_stops_before_plex_is_written(
         assert plex.writes == []
 
 
+@pytest.mark.parametrize("path", ["state/starsplice.db", "ratings.csv"], ids=["state", "export"])
+def test_a_report_never_replaces_another_kind_of_file(tmp_path: Path, path: str) -> None:
+    load(tmp_path, ("The Glass Orchard", 2001))
+    before = (tmp_path / path).read_bytes()
+    with fake_plex(Film(10, "The Glass Orchard", 2001)) as plex:
+        result = run(tmp_path, "sync", "--apply", "--report", path, plex=plex)
+
+        assert result.returncode == 1
+        assert "isn't a starsplice report" in result.stderr
+        assert result.stderr.count("\n") == 1
+        assert (tmp_path / path).read_bytes() == before
+        assert plex.writes == []
+
+
+def test_a_report_replaces_an_earlier_report(tmp_path: Path) -> None:
+    load(tmp_path, ("The Glass Orchard", 2001))
+    with fake_plex(Film(10, "The Glass Orchard", 2001)) as plex:
+        assert [row["outcome"] for row in report(tmp_path, plex)] == ["to write"]
+        assert [row["outcome"] for row in report(tmp_path, plex, "--apply")] == ["written"]
+
+
 def test_a_run_that_stops_leaves_an_earlier_report_alone(tmp_path: Path) -> None:
     load(tmp_path, ("The Glass Orchard", 2001))
-    (tmp_path / "report.csv").write_text("earlier", encoding="utf-8")
+    earlier = ",".join(COLUMNS) + "\n"
+    (tmp_path / "report.csv").write_text(earlier, encoding="utf-8")
     with fake_plex() as plex:
         plex.refuse = 403
         result = run(tmp_path, "sync", "--report", "report.csv", plex=plex)
 
         assert result.returncode == 1
-        assert (tmp_path / "report.csv").read_text(encoding="utf-8") == "earlier"
+        assert "refused the request" in result.stderr
+        assert (tmp_path / "report.csv").read_text(encoding="utf-8") == earlier
         assert sorted(path.name for path in tmp_path.iterdir()) == [
             "ratings.csv",
             "report.csv",

@@ -37,6 +37,9 @@ def open_report(path: Path) -> Iterator[TextIO]:
     if path.is_dir():
         raise ReportError(message)
     try:
+        # A mistyped path must not cost someone their database or their export.
+        if path.exists() and not _is_report(path):
+            raise ReportError("--report names a file that isn't a starsplice report: use another")
         # Only this user may read the file, which holds their ratings.
         handle, draft = tempfile.mkstemp(dir=path.parent, prefix=".starsplice-", suffix=".csv")
     except OSError as error:
@@ -47,6 +50,12 @@ def open_report(path: Path) -> Iterator[TextIO]:
         os.replace(draft, path)
     finally:
         Path(draft).unlink(missing_ok=True)
+
+
+def _is_report(path: Path) -> bool:
+    header = ",".join(COLUMNS).encode()
+    with path.open("rb") as file:
+        return file.read(len(header)) == header
 
 
 def write_report(file: TextIO, results: Iterable[Result]) -> None:
