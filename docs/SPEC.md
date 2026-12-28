@@ -56,7 +56,7 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
     - A rating equal to the wanted score needs no write. It isn't taken as Starsplice's: no row is created.
     - No rating and no row: write it.
     - A rating equal to the score in its row was written by Starsplice, so it may be updated.
-    - If the row is unverified and Plex has the value from before the write, the write never arrived, so it may be written.
+    - If the row is unverified and Plex has the value from before the write, the write never arrived, so it may be written. If that write was replacing a conflict, it is still a conflict.
     - Anything else is a conflict: changed in Plex, cleared in Plex, or never Starsplice's. The report says which.
 
     Under `preserve`, a conflict in any copy stops every write for that film. Under `letterboxd_wins`, the score is written over any conflict, and the summary counts these ratings in previews and applied runs. It never affects a missing or ambiguous film.
@@ -64,7 +64,7 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
 7. **Preview** by default. A preview never writes to Plex and never changes the record of writes.
 8. **Report** counts of written, unchanged, missing, ambiguous, conflicting and failed ratings, with a CSV or JSON report on request. `status` shows the last successful poll and sync.
 9. **Protect privacy.** Routine logs hold no tokens or film titles. There is no telemetry.
-10. **Fail closed** on a token plex.tv rejects, an account without access to the server, a shared account on a server that allows access without sign-in, a missing, repeated or non-film library. A database belongs to one server, library, Plex account and Letterboxd username. The first `sync --apply` stores the first three before any write. The first successful poll stores the username, in lower case, with the poll. Every later `sync`, previews included, refuses a different one and never prints the IDs or username.
+10. **Fail closed** on a token plex.tv rejects, an account without access to the server, a shared account on a server that allows access without sign-in, and a missing, repeated or non-film library. A database belongs to one server, library, Plex account and Letterboxd username. The first `sync --apply` stores the first three before any write. The first successful poll stores the username, in lower case, with the poll. Every later `sync`, previews included, refuses a different one and never prints the IDs or username.
 11. **Run unattended** with `serve`: one process at a time per database, clean shutdown on SIGTERM, and retries with a limit.
 12. **Ship** a non-root container without published ports, with a Compose example. The token comes from a file or an environment variable.
 

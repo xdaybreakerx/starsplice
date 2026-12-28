@@ -37,7 +37,6 @@ REPLACED = {
     Verdict.CHANGED: "replaces a rating changed in Plex",
     Verdict.CLEARED: "replaces a rating cleared in Plex",
     Verdict.FOREIGN: "replaces a rating that was never Starsplice's",
-    Verdict.UNSENT: "replaces a Plex rating, because an earlier write never arrived",
 }
 
 
@@ -54,8 +53,6 @@ class _Copy:
     film: Film
     movie: Movie
     verdict: Verdict
-    # Writing to it would override a rating that wasn't Starsplice's to change.
-    replaces: bool
 
 
 def sync(
@@ -130,7 +127,7 @@ def _outcome(
         kept = {KEPT[c.verdict] for c in copies if c.verdict in CONFLICTS}
         return settled, sorted(kept) if settled == "conflicting" else []
     writes = [copy for copy in copies if copy.verdict is not Verdict.SAME]
-    notes = sorted({REPLACED[copy.verdict] for copy in writes if copy.replaces})
+    notes = sorted({REPLACED[copy.verdict] for copy in writes if copy.verdict in CONFLICTS})
     if not apply:
         return "to write", notes
     for copy in writes:
@@ -148,10 +145,7 @@ def _judge(
         # The score of an unfinished write is there, so it did arrive.
         if apply and verdict is Verdict.SAME and last and not last.verified and last.score == score:
             store.verify_write(film.key)
-        replaces = verdict in CONFLICTS or (
-            verdict is Verdict.UNSENT and last is not None and last.replaces
-        )
-        copies.append(_Copy(film, movie, verdict, replaces))
+        copies.append(_Copy(film, movie, verdict))
     return copies
 
 
@@ -165,7 +159,7 @@ def _settled(copies: list[_Copy], letterboxd_wins: bool) -> str | None:
 def _write(score: int, copy: _Copy, store: Store) -> None:
     """Record, write, read back and mark verified. The row stays unverified if anything fails."""
     before = current_score(copy.movie)
-    write = Write(before, score, verified=False, replaces=copy.replaces)
+    write = Write(before, score, verified=False, replaces=copy.verdict in CONFLICTS)
     store.start_write(copy.film.key, copy.film.tmdb_id, write, int(time.time()))
     try:
         rate(copy.movie, score)

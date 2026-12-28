@@ -392,16 +392,27 @@ def test_an_error_status_is_not_retried(tmp_path: Path) -> None:
         assert plex.film(10).rating == 8
 
 
-def test_a_replacement_that_failed_is_still_counted_when_it_is_finished(tmp_path: Path) -> None:
-    with fake_plex(harbour(rating=4)) as plex:
-        load(tmp_path, "3.5")
+@pytest.mark.parametrize("current", [4.0, None], ids=["a rating", "cleared"])
+def test_preserve_protects_a_rating_that_a_failed_replacement_left(
+    tmp_path: Path, current: float | None
+) -> None:
+    with fake_plex(harbour()) as plex:
+        written_once(tmp_path, plex)
+        plex.film(10).rating = current
+        load(tmp_path, "4", 2)
         plex.failing_writes = {10}
         assert run(tmp_path, "sync", "--apply", plex=plex, **WINS).returncode == 1
-
         plex.failing_writes = set()
-        preview = sync(tmp_path, plex)
-        assert summary(preview) == {"to write": 1, REPLACING: 1}
-        assert "never arrived" in reason(tmp_path)
+        plex.requests.clear()
+
+        assert summary(sync(tmp_path, plex, "--apply")) == {"conflicting": 1}
+        assert plex.writes == []
+        assert plex.film(10).rating == current
+
+        assert summary(sync(tmp_path, plex, **WINS)) == {"to write": 1, REPLACING: 1}
+        applied = sync(tmp_path, plex, "--apply", **WINS)
+        assert summary(applied) == {"written": 1, REPLACING: 1}
+        assert plex.film(10).rating == 8
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same rating", "rating changed since"])

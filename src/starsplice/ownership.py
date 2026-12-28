@@ -36,5 +36,8 @@ def judge(current: float | None, wanted: int, last: Write | None) -> Verdict:
     if current == last.score:
         return Verdict.OURS
     if not last.verified and current == last.before:
-        return Verdict.UNSENT
+        if not last.replaces:
+            return Verdict.UNSENT
+        # The write would have overridden this rating, but it's still the person's.
+        return Verdict.CLEARED if current is None else Verdict.FOREIGN
     return Verdict.CLEARED if current is None else Verdict.CHANGED

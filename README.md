@@ -56,7 +56,7 @@ If you want Letterboxd to win instead, set `CONFLICT_POLICY=letterboxd_wins`. It
 
 If a write gets no answer, Starsplice reads the film before it tries once more. If a run stops halfway, run it again.
 
-One case needs care. If a `letterboxd_wins` write fails, the next run finishes it, even under `preserve`. The preview counts it first.
+If a `letterboxd_wins` write fails and you switch back to `preserve`, the rating in Plex is kept.
 
 ## Keep the database
 
