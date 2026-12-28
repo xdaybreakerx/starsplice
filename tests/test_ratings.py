@@ -147,5 +147,5 @@ def test_a_poll_is_saved_whole_or_not_at_all(tmp_path: Path) -> None:
     broken = Viewing("guid-2", "Tin Crown", 2001, 6, 99, 100)
     with open_store(tmp_path / "starsplice.db") as store:
         with pytest.raises(sqlite3.IntegrityError):
-            store.save_poll([good, broken], {"guid-1", "guid-2"}, NOW)
+            store.save_poll([good, broken], {"guid-1", "guid-2"}, NOW, "invented_viewer")
         assert store.feed_ratings() == []

@@ -404,7 +404,7 @@ def test_the_report_lists_every_rating_copy_and_candidate(tmp_path: Path, apply:
         quoted = [link(4), "Nowhere, “Quoted”", "2001", "7"]
         garden = [link(5), "静かな庭", "2001", "7", "A Quiet Garden", "2001"]
         several = "year differs by one, but several films fit"
-        differs = "year differs by one; a copy has a different rating in Plex"
+        differs = "year differs by one; a copy has a rating that was never Starsplice's"
         blank = ["", "", "", "", ""]
         assert {row.pop() for row in rows[1:]} == {"csv"}
         assert sorted(rows[1:]) == sorted(

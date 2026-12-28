@@ -2,7 +2,7 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches and write ratings to films that have none in Plex. `check` and a preview have been tried on a real Plex server. Writes haven't. The feed has only been tried against invented data. Unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. `check` and a preview have been tried on a real Plex server, and a real feed has been read. Writes still haven't been tried on a real server. Unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
 
 ## Set up
 
@@ -38,7 +38,31 @@ uv run starsplice sync --apply   # write the ratings
 
 `--exported-at` says when the export was made. The time is in the name of the zip file Letterboxd gave you. You can also write it with a timezone, such as `2026-12-28T17:27+13:00`.
 
-Films that are missing, ambiguous or already rated differently are counted and left alone. Ratings are stored in `data/starsplice.db` unless `STARSPLICE_DB` says otherwise.
+Films that are missing or ambiguous are counted and left alone.
+
+## Which ratings Starsplice may change
+
+Starsplice writes a rating to a film that has none. It also updates a rating it wrote itself, when your Letterboxd rating changes.
+
+It leaves every other rating alone and reports it as conflicting:
+
+- You changed a rating in Plex after Starsplice wrote it.
+- You cleared a rating in Plex after Starsplice wrote it. It stays cleared.
+- Starsplice never wrote the rating, even if it once matched your Letterboxd rating.
+
+The report says which of these it is. If one copy of a film is conflicting, no copy is written.
+
+If you want Letterboxd to win instead, set `CONFLICT_POLICY=letterboxd_wins`. It replaces those ratings, including cleared ones. Preview first: the summary line `replacing a differing or cleared Plex rating` counts them. Plex keeps no copy of the old rating. The default is `preserve`, and an empty value means the same. Any other value stops the run.
+
+If a write gets no answer, Starsplice reads the film before it tries once more. If a run stops halfway, run it again.
+
+If a `letterboxd_wins` write fails and you switch back to `preserve`, the rating in Plex is kept.
+
+## Keep the database
+
+Ratings and a record of every write are stored in `data/starsplice.db` unless `STARSPLICE_DB` says otherwise. Keep this file and back it up. Without it, Starsplice no longer knows which ratings are its own. It then treats every rating in Plex as yours, and won't update them.
+
+A database belongs to one Plex server, library, account and Letterboxd username. Starsplice refuses to use it with another. To use another, set `STARSPLICE_DB` to a new file.
 
 ## Read new ratings from the feed
 
@@ -74,7 +98,7 @@ The one-year rule only applies when no film fits in the exact year, and only to 
 
 If two different films fit equally well, the rating is ambiguous and nothing is written. If two ratings from your export lead to one film, the stricter match wins. A tie writes neither.
 
-Every copy of a film with the same TMDB ID gets the rating, such as two editions. If one copy already has a different rating, none is written.
+Every copy of a film with the same TMDB ID gets the rating, such as two editions. If one copy has a conflicting rating, none is written, unless the policy is `letterboxd_wins`.
 
 ## Map a film yourself
 

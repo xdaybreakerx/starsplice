@@ -21,6 +21,10 @@ class PlexError(Exception):
     """Plex can't be used. The message is safe to show: it has no token or address."""
 
 
+class NoAnswer(PlexError):
+    """A write got no answer, so Plex may or may not have it."""
+
+
 @dataclass(frozen=True)
 class _Failures:
     """What to say about one service when a request to it fails."""
@@ -67,6 +71,7 @@ def _safe_errors(failures: _Failures = PLEX) -> Iterator[None]:
 class _Access:
     server_name: str
     account_name: str
+    account_id: int | None
     owned: bool
     token: str
 
@@ -104,6 +109,7 @@ def _access(token: str, machine_identifier: str) -> _Access:
             return _Access(
                 server_name=resource.name,
                 account_name=account.username or account.title,
+                account_id=account.id,
                 owned=bool(resource.owned),
                 token=resource.accessToken,
             )
@@ -115,7 +121,8 @@ def _access(token: str, machine_identifier: str) -> _Access:
 
 class Library:
     def __init__(self, url: str, token: str, name: str) -> None:
-        access = _access(token, _machine_identifier(url))
+        server_id = _machine_identifier(url)
+        access = _access(token, server_id)
         # A server that lets this network in without sign-in may treat any request as the owner's.
         if not access.owned and _get(url, "/library/sections").status_code != 401:
             raise PlexError(
@@ -133,6 +140,16 @@ class Library:
         if not isinstance(matches[0], MovieSection):
             raise PlexError("PLEX_LIBRARY is not a film library: name a film library")
         self._section = matches[0]
+        # Without these, a database couldn't be kept to one destination.
+        if not self._section.uuid:
+            raise PlexError(PLEX.unreadable)
+        if access.account_id is None:
+            raise PlexError(PLEX_TV.unreadable)
+        self.identity = {
+            "server": server_id,
+            "library": str(self._section.uuid),
+            "account": str(access.account_id),
+        }
         self.name: str = self._section.title
         self.server_name = access.server_name
         self.account_name = access.account_name
@@ -177,9 +194,10 @@ def reread(film: Movie) -> None:
 
 
 def rate(film: Movie, score: int) -> None:
-    """Write a score, then read it back."""
+    """Send a score once. The caller reads it back."""
     with _safe_errors():
-        film.rate(score)  # type: ignore[no-untyped-call]
-        film.reload()  # type: ignore[no-untyped-call]
-    if current_score(film) != score:
-        raise PlexError("Plex didn't keep the rating")
+        try:
+            film.rate(score)  # type: ignore[no-untyped-call]
+        # A timeout or a broken connection. An error status is a different exception.
+        except RequestException as error:
+            raise NoAnswer(PLEX.unreachable) from error
