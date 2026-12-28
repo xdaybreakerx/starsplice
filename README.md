@@ -65,7 +65,7 @@ In Letterboxd's settings, export your data. Unzip it and copy `ratings.csv` into
 
 ```sh
 docker compose run --rm -v "$PWD/imports:/imports:ro" starsplice \
-  import /imports/ratings.csv --exported-at 2026-12-28-04-27-utc
+  import /imports/ratings.csv --exported-at 2026-01-15-09-30-utc
 ```
 
 ## Preview
@@ -274,7 +274,7 @@ Run commands in the running container. To import, put `ratings.csv` in the data 
 
 ```sh
 docker exec starsplice starsplice check
-docker exec starsplice starsplice import /data/ratings.csv --exported-at 2026-12-28-04-27-utc
+docker exec starsplice starsplice import /data/ratings.csv --exported-at 2026-01-15-09-30-utc
 docker exec starsplice starsplice sync --report /data/report.csv
 ```
 
@@ -301,4 +301,4 @@ Set up as in [running without Docker](docs/REFERENCE.md#run-without-docker). `ve
 
 ## Licence
 
-[MIT](LICENSE). The image also holds other software under its own licences, among them Python and Debian packages. Their licence texts are inside the image, under `/usr/share/doc`, `/usr/local/lib/python3.15` and `/app/.venv`.
+[MIT](LICENSE). The image also holds other software under its own licences, among them Python and Debian packages. Their licence texts are inside the image, under `/usr/share/doc`, `/usr/local/lib/python3.15` and `/app/.venv`. Some of it is under the GPL. The source of the Debian packages is at [snapshot.debian.org](https://snapshot.debian.org), and `dpkg-query -W` in the image lists their versions. The source of Python is at [python.org](https://www.python.org/downloads/source/).

@@ -33,7 +33,7 @@ If you don't own the server, it must require sign-in from where you run Starspli
 Then export your data from Letterboxd's settings, unzip it, import and sync:
 
 ```sh
-uv run starsplice import path/to/ratings.csv --exported-at 2026-12-28-04-27-utc
+uv run starsplice import path/to/ratings.csv --exported-at 2026-01-15-09-30-utc
 uv run starsplice sync           # preview, never writes
 uv run starsplice sync --apply   # write the ratings
 ```

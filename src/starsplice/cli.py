@@ -119,7 +119,7 @@ def _import(path: Path, exported_at: str | None) -> int:
 def _exported_at(text: str | None) -> int:
     where = (
         "it's in the name of the zip file from Letterboxd, such as"
-        " --exported-at 2026-12-28-04-27-utc"
+        " --exported-at 2026-01-15-09-30-utc"
     )
     if text is None:
         raise ExportTimeError(f"give --exported-at, the time of the export: {where}")
