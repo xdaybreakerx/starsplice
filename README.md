@@ -2,7 +2,7 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. `check` and a preview have been tried on a real Plex server, one rating has been written to it and read back, and a real feed has been read. `serve` and `status` can run it unattended, but haven't been tried on a real server. The container comes later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. On one real Plex server, a full export has been imported and written, and nothing but the ratings changed. `serve` has previewed there and read a real feed, but hasn't written to a real server yet. The container comes later. The [specification](docs/SPEC.md) describes version 1.
 
 ## Set up
 
