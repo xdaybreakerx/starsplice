@@ -380,6 +380,9 @@ def test_the_base_images_are_pinned(stack: Stack) -> None:
     ]
     assert all("@sha256:" in base and ":" in base.split("@")[0] for base in bases), bases
     assert len({base for base in bases if base.startswith("python:")}) == 1
+    # Emulation, where Docker has it, would hide a build stage for the wrong platform.
+    building = [line for line in lines if line.startswith("FROM ")][:-1]
+    assert all("--platform=$BUILDPLATFORM" in line for line in building), building
 
 
 @pytest.mark.parametrize(

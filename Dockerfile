@@ -1,9 +1,9 @@
 # Both images are pinned by the digest of their multi-platform index. Dependabot updates them.
 # The two python lines must stay the same.
-FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+FROM --platform=$BUILDPLATFORM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-# Runs on the machine that builds, and installs wheels for the image's platform, so that
-# building for another platform needs no emulation. Nothing may RUN in the last stage.
+# uv and this stage run on the machine that builds, and install wheels for the image's platform,
+# so building for another platform needs no emulation. Nothing may RUN in the last stage.
 FROM --platform=$BUILDPLATFORM python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 ARG TARGETARCH
 COPY --from=uv /uv /usr/local/bin/uv
