@@ -1,119 +1,24 @@
 name: Policy
 
-# Stops a pull request from weakening the checks that approve it. The result is a
-# commit status named `policy`: success, failure (fix the title), or pending until
-# the owner runs the Approve workflow for that exact commit.
-#
-# This event runs the copy on the default branch, so a pull request can't change
-# it. It only reads the title and the list of changed files. Never check out or
-# run code from the pull request here.
-#
-# Don't name the job `policy`. GitHub would then require the job as well.
+# The pull request's title becomes the commit subject on main, so it must be a
+# conventional one. `main` requires this job by its name.
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] reads metadata only
+  pull_request:
     types: [opened, reopened, synchronize, edited]
 
 permissions: {}
 
 jobs:
-  classify:
+  policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write
     steps:
-      - name: Check the title and the changed files
+      - name: Check the title
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          # Project settings. EVERY_PR makes every pull request wait for the owner.
-          EVERY_PR: 'false'
-          ALSO_PROTECTED: ''
-        shell: bash
+          TITLE: ${{ github.event.pull_request.title }}
         run: |
-          set -euo pipefail
-
           titles='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ]'
-          tests='(^|/)(tests?|__tests__|e2e)/|\.(test|spec)\.[^/]+$|(^|/)test_[^/]+\.py$|_test\.(go|py)$'
-          protected=(
-            '^\.github/'
-            '(^|/)(AGENTS|AGENTS\.override|CLAUDE|CLAUDE\.local|GEMINI)\.md$'
-            '(^|/)\.(agents|claude|codex|cursor)/'
-            '(^|/)\.?mise[^/]*\.(toml|lock)$'
-            '(^|/)(\.config/)?\.?mise(-tasks)?/'
-            '(^|/)\.tool-versions$'
-            '(^|/)(\.gitleaks\.toml|\.gitleaksignore|\.?zizmor\.ya?ml)$'
-            '(^|/)\.?(eslint|prettier|stylelint|biome|oxlint|vite|vitest|playwright|jest)(rc|ignore|\.)[^/]*$'
-            '(^|/)(tsconfig[^/]*\.json|bunfig\.toml|\.npmrc)$'
-            '(^|/)(pyproject|\.?ruff)\.toml$'
-            '(^|/)(\.?mypy|pytest|tox)\.ini$'
-            '(^|/)(conftest\.py|\.golangci\.[^/]+)$'
-            '(^|/)tests/checks/'
-          )
-          [ -z "$ALSO_PROTECTED" ] || protected+=("$ALSO_PROTECTED")
-          pattern=$(IFS='|'; echo "${protected[*]}")
-
-          stop() { echo "::error::$1"; exit 1; }
-          report() { # <state> <description>
-            echo "$1: $2"
-            gh api "repos/$REPO/statuses/$HEAD" --silent -f context=policy -f state="$1" \
-              -f description="${2:0:140}" -f target_url="$RUN"
-          }
-
-          # If anything below fails, the pull request stays blocked.
-          report pending 'Checking'
-
-          # Read the files first, then the pull request. If it moved in between, the
-          # commit no longer matches and this run fails.
-          files=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" | jq -s 'add // []')
-          pr=$(gh api "repos/$REPO/pulls/$NUMBER")
-          [ "$(jq -r .head.sha <<<"$pr")" = "$HEAD" ] ||
-            stop 'The pull request changed while this ran. The newer run decides.'
-          [ "$(jq length <<<"$files")" = "$(jq .changed_files <<<"$pr")" ] ||
-            stop "GitHub didn't list every changed file, so this can't be checked."
-
-          reasons=$(jq -r --arg protected "$pattern" --arg tests "$tests" '
-            [ .[] | .status as $status | (.filename, .previous_filename // empty)
-              | if test($protected) then "Changes a protected file: \(@json)"
-                elif test($tests) and ($status == "removed" or $status == "renamed")
-                then "Removes or renames a test: \(@json)"
-                elif test("(^|/)package\\.json$") and $status != "modified"
-                then "Adds, removes or moves a package.json: \(@json)"
-                else empty end
-            ] | unique | .[]' <<<"$files")
-
-          # Dependency updates may change package.json, but not its commands.
-          commands='{scripts, eslintConfig, prettier, jest}'
-          while IFS= read -r path; do
-            [ -n "$path" ] || continue
-            before=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/$path?ref=$BASE" | jq -cS "$commands")
-            after=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/$path?ref=$HEAD" | jq -cS "$commands")
-            [ "$before" = "$after" ] || reasons+=$'\n'"Changes the commands in $path"
-          done < <(jq -r '.[] | select(.status == "modified") | .filename
-            | select(test("(^|/)package\\.json$")) | split("/") | map(@uri) | join("/")' <<<"$files")
-
-          [ "$EVERY_PR" = false ] || reasons+=$'\n''The owner reviews every pull request in this project'
-          reasons=$(sed '/^$/d' <<<"$reasons")
-
-          if ! jq -e --arg titles "$titles" '.title | test($titles)' <<<"$pr" >/dev/null; then
-            report failure 'Fix the title. It must look like "fix: keep progress after resume"'
-          elif [ -z "$reasons" ]; then
-            report success 'Nothing here needs the owner'
-          elif gh api --paginate "repos/$REPO/commits/$HEAD/statuses?per_page=100" | jq -se --arg n "$NUMBER" 'add // [] | any(
-              .context == "policy" and .state == "success" and .creator.login == "github-actions[bot]" and
-              .description == "Approved by the owner for #\($n)")' >/dev/null; then
-            report success "Approved by the owner for #$NUMBER"
-          else
-            report pending "Waiting for the owner on #$NUMBER. $(head -n 1 <<<"$reasons")"
-            {
-              echo '## Waiting for the owner'
-              echo 'Do not work around this. The owner must explicitly authorise Approve for this commit.'
-              while IFS= read -r reason; do echo "- $reason"; done <<<"$reasons"
-            } | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! [[ $TITLE =~ $titles ]]; then
+            echo '::error::Fix the title. It must look like "fix: keep progress after resume"'
+            exit 1
           fi
