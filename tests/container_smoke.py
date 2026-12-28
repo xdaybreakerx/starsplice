@@ -4,7 +4,8 @@
 
 The test copies the files Git would put in a fresh clone into a temporary folder, then does there
 what the README says: it makes the secret file, the data folder and .env. A test-only override file
-changes nothing but the image's name, the network and where the requests go. Everything it creates
+changes nothing but the image's name, the network and where the requests go. The README's stack for
+Portainer and Unraid is run too, with its folder and container name swapped. Everything it creates
 in Docker starts with starsplice-test- and is removed at the end.
 """
 
@@ -34,10 +35,19 @@ ELF_MACHINE = {"amd64": 62, "arm64": 183}
 
 
 def command(
-    *args: str, check: bool = True, timeout: float = 600, env: dict[str, str] | None = None
+    *args: str,
+    check: bool = True,
+    timeout: float = 600,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        args, capture_output=True, text=True, timeout=timeout, env=env or clean_environment()
+        args,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env or clean_environment(),
+        cwd=cwd,
     )
     if check and result.returncode:
         pytest.fail(f"{' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
@@ -153,7 +163,8 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
         write_env(built, "http://unused:32400", "")
         command(
             "docker", "compose", "--project-name", prefix, "--project-directory", str(folder),
-            "--file", str(folder / "compose.yaml"), "--file", str(folder / "build.override.yaml"),
+            "--file", str(folder / "compose.yaml"), "--file", str(folder / "compose.build.yaml"),
+            "--file", str(folder / "build.override.yaml"),
             "build",
         )  # fmt: skip
         # The build stage runs on this machine's platform, so this needs no emulation.
@@ -365,6 +376,21 @@ def test_each_image_holds_only_what_it_needs(stack: Stack, tmp_path: Path, nativ
     assert not {path for path in names if Path(path).name in unwanted}
     assert not {path for path in names if Path(path).name in ("README.md", "SPEC.md", ".git")}
     assert not {path for path in names if path.startswith("data/")}
+    # The licence texts that distributing the image asks for.
+    assert "usr/local/lib/python3.15/LICENSE.txt" in names
+    site = "app/.venv/lib/python3.15/site-packages/"
+    installed = {path[len(site) :].split("/")[0] for path in names if path.startswith(site)}
+    for package in (found for found in installed if found.endswith(".dist-info")):
+        licences = f"{site}{package}/licenses/"
+        assert any(path.startswith(licences) for path in names), package
+    # Some are links to another package's folder, so ask inside the image. Both platforms come
+    # from one base image, so the native one stands for both.
+    missing = docker(
+        "run", "--rm", "--network=none", "--entrypoint=sh", stack.image, "-c",
+        "for p in $(dpkg-query --show --showformat='${Package} ');"
+        ' do test -s "/usr/share/doc/$p/copyright" || echo "$p"; done',
+    )  # fmt: skip
+    assert missing == ""
     # The compiled parts are for the image's platform, though the build ran on this machine's.
     compiled = [data for path, data in image.files.items() if "app/" in path and ".so" in path]
     assert compiled
@@ -518,3 +544,118 @@ def test_a_data_folder_it_cannot_write_is_explained(stack: Stack) -> None:
         # Still running if it didn't stop by itself.
         docker("rm", "--force", volume, check=False)
         docker("volume", "rm", "--force", volume)
+
+
+def test_compose_pulls_a_release_unless_told_to_build(stack: Stack) -> None:
+    def images() -> list[str]:
+        listed = command("docker", "compose", "config", "--images", cwd=stack.clone)
+        return listed.stdout.split()
+
+    env = stack.clone / ".env"
+    write_env(stack, "http://unused:32400", "")
+    assert [name.split(":")[0] for name in images()] == ["ghcr.io/xdaybreakerx/starsplice"]
+    env.write_text(
+        env.read_text(encoding="utf-8") + "COMPOSE_FILE=compose.yaml:compose.build.yaml\n",
+        encoding="utf-8",
+    )
+    assert images() == ["starsplice:local"]
+
+
+def stack_example(readme: str) -> str:
+    """The stack in the README's section for Portainer and Unraid."""
+    after = readme.split("\n<!-- stack -->\n```yaml\n")
+    assert len(after) == 2
+    return after[1].split("\n```\n")[0] + "\n"
+
+
+def test_the_stack_example_previews_only(stack: Stack, tmp_path: Path) -> None:
+    text = stack_example((stack.clone / "README.md").read_text(encoding="utf-8"))
+    assert "build:" not in text
+    # The folder and the container's name are swapped, and nothing else.
+    folder = tmp_path / "appdata"
+    data, secret = folder / "data", folder / "plex_token"
+    data.mkdir(parents=True)
+    secret.write_text(f"{stack.token}\n", encoding="utf-8")
+    secret.chmod(0o600)
+    name = f"{stack.prefix}-stack"
+    for old, new in (
+        ("/mnt/user/appdata/starsplice", str(folder)),
+        ("container_name: starsplice\n", f"container_name: {name}\n"),
+    ):
+        assert old in text
+        text = text.replace(old, new)
+    (folder / "stack.yaml").write_text(text, encoding="utf-8")
+
+    with fake_plex(Film(10, TITLE, 2001, tmdb_id=5), address=stack.address) as plex:
+        plex.account_token = stack.token
+        seen = {url: url.replace(stack.address, stack.host, 1) for url in (plex.url, plex.tv_url)}
+        (folder / "test.override.yaml").write_text(
+            f"""\
+services:
+  {SERVICE}:
+    image: {stack.image}
+    environment:
+      PLEX_URL: {seen[plex.url]}
+      PYTHONPATH: /redirect
+      FAKE_HOST: {stack.host}
+      FAKE_PLEX_TV: {seen[plex.tv_url]}
+    volumes:
+      - {stack.clone / "tests/redirect"}:/redirect:ro
+    extra_hosts:
+      - plex.tv:127.0.0.1
+      - letterboxd.com:127.0.0.1
+networks:
+  default:
+    name: {stack.network}
+    external: true
+""",
+            encoding="utf-8",
+        )
+
+        def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            return command(
+                "docker", "compose", "--project-name", name, "--project-directory", str(folder),
+                "--file", str(folder / "stack.yaml"), "--file", str(folder / "test.override.yaml"),
+                *args,
+                check=check,
+            )  # fmt: skip
+
+        try:
+            stack.own(data, "99:100")
+            stack.own(secret, "99:100")
+            compose("up", "--detach")
+            healthy(name)
+            found = inspect(name)
+            assert not found["HostConfig"]["PortBindings"]
+            assert not any(found["NetworkSettings"]["Ports"].values())
+            assert found["HostConfig"]["ReadonlyRootfs"]
+            assert found["HostConfig"]["CapDrop"] == ["ALL"]
+            assert "no-new-privileges:true" in found["HostConfig"]["SecurityOpt"]
+            assert found["Config"]["User"] == "99:100"
+            assert "APPLY_ENABLED=false" in found["Config"]["Env"]
+
+            # As the README says: put the export in the data folder and import it.
+            docker(
+                "run", "--rm", "--network=none", "--user=99:100", f"--volume={data}:/data",
+                "--entrypoint=sh", stack.image, "-c",
+                "printf '%s\\n' 'Date,Name,Year,Letterboxd URI,Rating'"
+                f" '2024-01-02,{TITLE},2001,https://boxd.it/test1,3.5' > /data/ratings.csv",
+            )  # fmt: skip
+            done = docker(
+                "exec", name, "starsplice", "import", "/data/ratings.csv",
+                "--exported-at", "2024-01-03T00:00:00Z",
+            )  # fmt: skip
+            assert "imported: 1" in done
+            # The next run has a rating to write, and must not write it.
+            docker("restart", name)
+
+            def previewed() -> bool:
+                return "preview: to write: 1," in compose("logs", "--no-log-prefix").stdout
+
+            wait_for(previewed, "a preview of the rating")
+            stop(name)
+            assert plex.writes == []
+        finally:
+            compose("down", "--volumes", "--remove-orphans", check=False)
+            stack.own(data, f"{os.getuid()}:{os.getgid()}")
+            stack.own(secret, f"{os.getuid()}:{os.getgid()}")

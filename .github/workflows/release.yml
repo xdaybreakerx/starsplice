@@ -1,0 +1,92 @@
+name: Release
+
+# Pushing a tag vX.Y.Z publishes the image, so the push is the owner's approval. A manual run is a
+# dry run: it does everything but push, and the job that pushes never runs. See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/xdaybreakerx/starsplice
+  PLATFORMS: linux/amd64,linux/arm64
+  # The builder that makes the published image. Dependabot doesn't update this line.
+  BUILDKIT: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tags: ${{ steps.release.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          version: 2026.12.16
+          install_args: --locked
+          # A release takes nothing from a cache that another run could have filled.
+          cache: false
+      - run: mise run setup
+      - name: Check the tag, the version and the commit
+        id: release
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          outputs=$(uv run --locked python scripts/release.py "$TAG")
+          echo "$outputs" | tee -a "$GITHUB_OUTPUT"
+      - run: mise run verify
+      - name: Build both platforms without pushing
+        run: |
+          docker buildx create --driver docker-container --driver-opt "image=$BUILDKIT" --use
+          docker buildx build --platform "$PLATFORMS" --provenance=false --output type=cacheonly .
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAGS: ${{ needs.verify.outputs.tags }}
+        run: |
+          docker buildx create --driver docker-container --driver-opt "image=$BUILDKIT" --use
+          names=()
+          for tag in $TAGS; do names+=(--tag "$IMAGE:$tag"); done
+          docker buildx build --platform "$PLATFORMS" --provenance=false \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${names[@]}" --metadata-file "$RUNNER_TEMP/image.json" --push .
+      - name: Report the digest
+        env:
+          TAGS: ${{ needs.verify.outputs.tags }}
+        run: |
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          {
+            echo "Published \`$IMAGE@$digest\`"
+            echo
+            for tag in $TAGS; do echo "- \`$tag\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"

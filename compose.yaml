@@ -1,9 +1,8 @@
-# Starsplice with Docker Compose. See "Run it with Docker" in README.md.
+# Starsplice with Docker Compose. See "Install" in README.md.
 services:
   starsplice:
-    # No image is published yet, so this builds one from this folder.
-    build: .
-    image: starsplice:local
+    # To build from a clone instead, see compose.build.yaml.
+    image: ghcr.io/xdaybreakerx/starsplice:0.1.0
     # The user and group that own ./data and the secret file. Set STARSPLICE_USER in .env to
     # change it, for example to 99:100 on Unraid.
     user: "${STARSPLICE_USER:-1000:1000}"

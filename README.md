@@ -2,62 +2,83 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. On one real Plex server, a full export has been imported and written, and nothing but the ratings changed. `serve` has previewed there and read a real feed, but hasn't written to a real server yet. The container has only been tested against a fake Plex server, and no image is published yet. The [specification](docs/SPEC.md) describes version 1.
+It is a small command-line tool that runs in Docker. It has no web interface and publishes no ports.
 
-You can [run it with Docker](#run-it-with-docker) or straight from a clone.
+## What it does, and its limits
 
-## Run it with Docker
+- It reads two things: the `ratings.csv` you export from Letterboxd, and your public RSS feed. It never asks for your Letterboxd password or scrapes its pages.
+- It copies one way, from Letterboxd to Plex. Half a star to 5 stars becomes 1 to 10.
+- One copy of Starsplice serves one Plex server, one film library and one account. Ratings belong to the account whose token you give it.
+- It only previews until you turn writes on.
+- It keeps a rating that you changed or cleared in Plex, unless you tell it otherwise. It never removes a rating or changes what you've watched.
+- **The feed is not your whole history.** It holds your 10 most recent viewings. Ratings without a diary entry, edits to old entries and anything missed while it was off may only arrive with a new export.
+- Films are matched by TMDB ID, or by title and year. Some won't be found, and you can map those by hand.
 
-You need Docker with Compose. No image is published yet, so Compose builds one from your clone.
+It has been used on one real Plex server, on Linux amd64. It hasn't been tried with a shared account, or on a real Unraid or Portainer.
 
-**1. Clone and set up.**
+<!-- pre-release: remove this block after the first release -->
+> **Until the first release:** there is no published image or `v0.1.0` tag yet, so build it yourself. In step 1, run `git clone https://github.com/xdaybreakerx/starsplice.git && cd starsplice && cp .env.example .env` instead, and add the line `COMPOSE_FILE=compose.yaml:compose.build.yaml` to `.env`. In step 4, run `docker compose build` first. For Portainer or Unraid, build in the clone with `docker build -t ghcr.io/xdaybreakerx/starsplice:0.1.0 .` on the server.
+<!-- end pre-release -->
+
+## Install
+
+You need Docker with Compose. For Portainer or Unraid's web pages, see [Portainer and Unraid](#portainer-and-unraid).
+
+**1. Get the two files.**
 
 ```sh
-git clone https://github.com/xdaybreakerx/starsplice.git
-cd starsplice
-cp .env.example .env
+mkdir starsplice && cd starsplice
+curl -fsSLO https://raw.githubusercontent.com/xdaybreakerx/starsplice/v0.1.0/compose.yaml
+curl -fsSL -o .env https://raw.githubusercontent.com/xdaybreakerx/starsplice/v0.1.0/.env.example
 ```
 
 In `.env`, set `PLEX_URL`, `PLEX_LIBRARY` and, if you want the feed, `LETTERBOXD_USERNAME`. `PLEX_URL` is your server's address as a container sees it. `localhost` won't work, so use an address such as `http://192.168.1.10:32400`, with your server's own.
 
 **2. Choose the user.** The container runs as user and group `1000:1000`. To use another, set `STARSPLICE_USER` in `.env`. On Unraid that is usually `99:100`.
 
-**3. Make the secret file and the data folder**, before you start anything. The token must be a Plex account token. These commands ask for it without showing it or keeping it in your shell history. Paste it and press Enter.
+**3. Save your Plex token.** You need a token for your Plex account. Plex explains how to find one in [Finding an authentication token / X-Plex-Token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). Plex calls the token from that method temporary. If Starsplice later says plex.tv rejected it, get a new one and [replace it](#updating). If you don't own the server, that method may give a token plex.tv doesn't accept.
+
+A token gives access to your Plex account. Don't share it. These commands ask for it without showing it or keeping it in your shell history. Paste it and press Enter.
 
 ```sh
 mkdir -p data secrets imports
 (umask 077; read -rs token; printf '%s\n' "$token" > secrets/plex_token)
 ```
 
-The user from step 2 must own both, so that the container can write the folder and read the file. Use your own user and group here if they differ:
+The user from step 2 must own the data folder and the token file. Use your own numbers here if they differ:
 
 ```sh
 sudo chown -R 1000:1000 data secrets/plex_token
 ```
 
-**4. Build and check the connection.**
+**4. Check the connection.** This writes nothing.
 
 ```sh
-docker compose build
 docker compose run --rm starsplice check
 ```
 
-**5. Import your export.** Copy `ratings.csv` from the unzipped export into `imports`. Use the time in the name of the zip file.
+It shows your server, library and account.
+
+## First import
+
+In Letterboxd's settings, export your data. Unzip it and copy `ratings.csv` into `imports`. `--exported-at` is the time in the name of the zip file.
 
 ```sh
 docker compose run --rm -v "$PWD/imports:/imports:ro" starsplice \
-  import /imports/ratings.csv --exported-at 2026-12-28-04-27-utc
+  import /imports/ratings.csv --exported-at 2026-01-15-09-30-utc
 ```
 
-**6. Preview.** This never writes to Plex.
+## Preview
+
+A preview never writes to Plex.
 
 ```sh
 docker compose run --rm starsplice sync --report /data/report.csv
 ```
 
-Read the counts and `data/report.csv`. The report holds your personal film ratings.
+Read the counts and `data/report.csv`. The report has a row for each rating, with its result and reason. It holds your personal film ratings, so don't share it. Only the user from step 2 can read it, so you may need `sudo`.
 
-**7. Start it.** It previews every hour and writes nothing.
+Then start it. It previews every hour and writes nothing.
 
 ```sh
 docker compose up -d
@@ -65,11 +86,48 @@ docker compose logs -f
 docker compose exec starsplice starsplice status
 ```
 
-**8. Turn on writes.** When the preview is right, change `APPLY_ENABLED` to `"true"` in `compose.yaml`. Then run `docker compose up -d` again.
+## Turn on writes
 
-`CONFLICT_POLICY` is also in `compose.yaml`. See [which ratings Starsplice may change](#which-ratings-starsplice-may-change) before you change it.
+Plex keeps no history of ratings, so check the preview first. When it is right, change `APPLY_ENABLED` to `"true"` in `compose.yaml`, then:
 
-**Back up `data`.** It holds the database. Stop the container, copy the folder somewhere private outside the clone, and start it again:
+```sh
+docker compose up -d
+```
+
+To write once by hand instead, run `docker compose run --rm starsplice sync --apply`.
+
+## Keep it up to date
+
+New diary ratings arrive by themselves if you set `LETTERBOXD_USERNAME`.
+
+Import a new export now and then, the same way as the first one. Ratings you give without a diary entry may never reach the feed. Do it too if the log warns that ratings may have been missed. `serve` can keep running. The next run uses the new ratings.
+
+## Conflicts
+
+Starsplice writes a rating to a film that has none, and updates ratings it wrote itself. It leaves these alone and counts them as `conflicting`:
+
+- a rating you changed in Plex after Starsplice wrote it
+- a rating you cleared in Plex after Starsplice wrote it
+- a rating Starsplice never wrote, if it differs from Letterboxd
+
+The report says which. If you want Letterboxd to win, set `CONFLICT_POLICY` to `letterboxd_wins` in `compose.yaml`. **It replaces those ratings, and Plex keeps no copy of them.** Preview first, and read the line `replacing a differing or cleared Plex rating`. [More about this](docs/REFERENCE.md#which-ratings-starsplice-may-change).
+
+## Films that aren't found
+
+The report shows each film as `missing` or `ambiguous`, with the reason. Most missing films aren't in your library. Starsplice tries them again on every run, so a film you add later gets its rating.
+
+If a film is there under another title or year, map it. Take its link from the `letterboxd_link` column and the number in its address on [themoviedb.org](https://www.themoviedb.org), which Plex must know the film by.
+
+```sh
+docker compose run --rm starsplice map https://boxd.it/example 12345
+docker compose run --rm starsplice map https://boxd.it/example --remove
+```
+
+## Backup and restore
+
+`data` holds the database: your ratings, your mappings and a record of what Starsplice wrote. Without the record, it treats every rating in Plex as yours and won't update them.
+
+To back up, stop it, copy the folder somewhere private, and start it again:
 
 ```sh
 docker compose stop
@@ -77,160 +135,159 @@ sudo cp -a data ~/starsplice-data-$(date +%F)
 docker compose start
 ```
 
-**Update** with `git pull` and `docker compose up -d --build`. After you change `.env` or the token, run `docker compose up -d --force-recreate`.
-
-The rest of this page shows commands as `uv run starsplice …`. With Docker, type `docker compose run --rm starsplice …` instead.
-
-## Set up
-
-This is for running without Docker. You need [mise](https://mise.jdx.dev). It installs the other tools. From a clone of this repository:
+To restore, put a backup in place of `data`. Use the name of your backup. Then preview before anything else.
 
 ```sh
-mise trust
-mise install --locked actionlint gitleaks shellcheck uv zizmor
-mise run setup
+docker compose stop
+sudo mv data data.old
+sudo cp -a ~/starsplice-data-2026-12-28 data
+docker compose run --rm starsplice sync --report /data/report.csv
+docker compose start
 ```
 
-## Run
+A backup doesn't know about ratings written after it was made. Those may show as conflicting when they next change.
 
-Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` must be a Plex account token, because plex.tv has to recognise it. The token decides whose ratings change. Instead of `PLEX_TOKEN`, you can set `PLEX_TOKEN_FILE` to a file that holds it. Setting both is an error.
+## Updating
 
-Starsplice contacts plex.tv to identify the account. Then it connects to `PLEX_URL` with the access token plex.tv gives that account for your server.
-
-Check the connection first. It shows the server, the library, the account and whether the account owns the server or has shared access. It writes nothing.
+Back up `data` first. In `compose.yaml`, change the version in the `image` line to the new one, then:
 
 ```sh
-uv run starsplice check
+docker compose pull
+docker compose up -d
 ```
 
-If you don't own the server, it must require sign-in from where you run Starsplice. Otherwise Starsplice stops, because ratings could go to the owner's account.
+Downloading the new `compose.yaml` also works, but puts `APPLY_ENABLED` and `CONFLICT_POLICY` back to their defaults. If you built from a clone, run `git pull` and `docker compose up -d --build`.
 
-Then export your data from Letterboxd's settings, unzip it, import and sync:
+To go back, put the old version in the `image` line and run the same commands.
+
+After you change `.env` or the token file, run `docker compose up -d --force-recreate`. To replace the token, repeat the second command in step 3 first. You may need `sudo rm secrets/plex_token` before it.
+
+## Move to another machine
+
+1. Stop it on the old machine with `docker compose down`, and leave it stopped.
+2. Copy the whole folder, keeping `.env`, `compose.yaml`, `data` and `secrets`. Keep the copy private.
+3. On the new machine, run the `chown` command from step 3. Change `PLEX_URL` in `.env` if it must.
+4. Preview. Then run `docker compose up -d`.
+
+Never run two copies from copies of one database. Each would see the other's writes as yours.
+
+## Uninstall
 
 ```sh
-uv run starsplice import path/to/ratings.csv --exported-at 2026-12-28-04-27-utc
-uv run starsplice sync           # preview, never writes
-uv run starsplice sync --apply   # write the ratings
+docker compose down
+docker image rm ghcr.io/xdaybreakerx/starsplice:0.1.0
 ```
 
-`--exported-at` says when the export was made. The time is in the name of the zip file Letterboxd gave you. You can also write it with a timezone, such as `2026-12-28T17:27+13:00`.
+Then delete the folder. It holds your token, your ratings and the database, so you may need `sudo`. Ratings already in Plex stay there. The same Plex article as in step 3 says how to make a token stop working.
 
-Films that are missing or ambiguous are counted and left alone.
+## Troubleshooting
 
-## Run it unattended
+See what happened with `docker compose logs` and `docker compose exec starsplice starsplice status`. Starsplice's messages say what to check:
+
+| Message holds | What to do |
+| --- | --- |
+| `can't read the file named by PLEX_TOKEN_FILE` | Make `secrets/plex_token`, and let the user from step 2 read it. |
+| `the file named by PLEX_TOKEN_FILE is empty` | Save the token again, as in step 3. |
+| `has characters a token can't have` | Copy the token again, without quotes or spaces inside it. |
+| `plex.tv rejected PLEX_TOKEN` | Get a new token and [replace the old one](#updating). |
+| `can't reach plex.tv` | Check the internet connection. Starsplice needs plex.tv on every run. |
+| `can't reach the Plex server` | Check `PLEX_URL` from the container's side. `localhost` means the container itself. |
+| `PLEX_URL doesn't answer like a Plex server` | Check the address and port. |
+| `this account has no access to this server` | Use the token of an account that has access. |
+| `plex.tv gave no access token for this server` | Try again later. |
+| `the Plex server rejected the access token from plex.tv` | Check that the account still has access. |
+| `this server allows access without sign-in` | You don't own this server. Ask its owner to require sign-in for your network. |
+| `no library named PLEX_LIBRARY` | Set `PLEX_LIBRARY` to the library's name in Plex. |
+| `more than one library is named PLEX_LIBRARY` | Rename all but one in Plex. |
+| `PLEX_LIBRARY is not a film library` | Name a film library. |
+| `this database belongs to a different` | You changed server, library, account or username. Use a new data folder. |
+| `can't write the database: check the folder's owner` | Run the `chown` command from step 3. |
+| `can't use the database's folder` | Run the `chown` command from step 3. |
+| `isn't a database` | Restore `data` from a backup. |
+| `serve is already running on this database` | Only one container may use a data folder. |
+| `another starsplice command is using the database` | Try again in a moment. |
+| `there is no database yet` | Run a preview first. |
+| `no run has succeeded within three intervals` | The container is unhealthy. Read the logs. |
+| `this is not a Letterboxd ratings.csv` | Use `ratings.csv`, not another file from the export. |
+| `give --exported-at` | Add the time from the zip file's name. |
+| `Letterboxd has no feed for this user` | Check `LETTERBOXD_USERNAME`. |
+| `Letterboxd refused the request` | Wait. It tries again on the next run. |
+| `can't reach Letterboxd` | Check the internet connection. |
+| `some ratings may have been missed` | Import a new export. |
+| `APPLY_ENABLED must be true or false` | Fix the value in `compose.yaml`. |
+| `CONFLICT_POLICY must be preserve or letterboxd_wins` | Fix the value in `compose.yaml`. |
+
+`set PLEX_URL in .env` comes from Compose: fill in `.env`. If Docker says it can't pull the image, check the version in the `image` line.
+
+## Portainer and Unraid
+
+This stack is tested in Docker against a fake Plex server. **It hasn't been tried on a real Unraid or Portainer.**
+
+On the server, make the folder and the token file first. In a terminal, run this, paste the token and press Enter:
 
 ```sh
-uv run starsplice serve
+mkdir -p /mnt/user/appdata/starsplice/data && cd /mnt/user/appdata/starsplice
+(umask 077; read -rs token; printf '%s\n' "$token" > plex_token)
 ```
 
-`serve` syncs at once, then every hour. Set `SYNC_INTERVAL_SECONDS` to change that. The least is 300, so that Letterboxd isn't asked too often. It stops on Ctrl-C or SIGTERM.
-
-**It only previews unless you turn writes on.** Check a preview and its report first. Then set `APPLY_ENABLED=true` and start `serve` again. `sync` ignores this setting and still needs `--apply`.
-
-Each run logs one line with the time in UTC and the counts. Problems go to stderr. The log holds no film titles, tokens, addresses or usernames.
-
-A failed run doesn't stop `serve`. If it can't reach your Plex server or plex.tv, it tries again after 1, 5 and 15 minutes, then goes back to the usual interval. If Plex goes away while ratings are being written, the run stops. The summary line `not tried` counts what was left.
-
-Settings are read when `serve` starts. Restart it after you change one.
-
-### See how it's doing
-
-Run this from the same folder, or with the same `STARSPLICE_DB`:
+[Step 3](#install) says where to find it. Then give both to the container's user:
 
 ```sh
-uv run starsplice status
+chown -R 99:100 data plex_token
 ```
 
-It shows whether `serve` is running, the last run and its counts, the last successful sync and the last successful feed poll. A running `serve` may still be failing, so check the last success too. `status` contacts nothing.
+Then add this as a stack, with your own address, library, username and folder. It needs absolute paths.
 
-`uv run starsplice status --check` is for health checks. It exits with status 1 if `serve` isn't running, or if no run has succeeded within three intervals.
+<!-- stack -->
+```yaml
+services:
+  starsplice:
+    image: ghcr.io/xdaybreakerx/starsplice:0.1.0
+    container_name: starsplice
+    user: "99:100"
+    restart: unless-stopped
+    environment:
+      PLEX_URL: "http://192.168.1.10:32400"
+      PLEX_LIBRARY: "Movies"
+      PLEX_TOKEN_FILE: /run/secrets/plex_token
+      LETTERBOXD_USERNAME: ""
+      CONFLICT_POLICY: preserve
+      APPLY_ENABLED: "false"
+    secrets:
+      - plex_token
+    volumes:
+      - /mnt/user/appdata/starsplice/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
-### Import while it runs
+secrets:
+  plex_token:
+    file: /mnt/user/appdata/starsplice/plex_token
+```
 
-Run `import` or `map` as usual, with `serve` still running. The next run uses the new ratings. If a run is going on, the command says to try again shortly. If an `import` is going on when a run is due, `serve` skips that run.
-
-Only one run, `import` or `map` works on the database at a time. A second `serve` on it exits. Small lock files beside the database see to that. Keep the database on a local disk, because locks may not work on a network share.
-
-## Which ratings Starsplice may change
-
-Starsplice writes a rating to a film that has none. It also updates a rating it wrote itself, when your Letterboxd rating changes.
-
-It leaves every other rating alone and reports it as conflicting:
-
-- You changed a rating in Plex after Starsplice wrote it.
-- You cleared a rating in Plex after Starsplice wrote it. It stays cleared.
-- Starsplice never wrote the rating, even if it once matched your Letterboxd rating.
-
-The report says which of these it is. If one copy of a film is conflicting, no copy is written.
-
-If you want Letterboxd to win instead, set `CONFLICT_POLICY=letterboxd_wins`. It replaces those ratings, including cleared ones. Preview first: the summary line `replacing a differing or cleared Plex rating` counts them. Plex keeps no copy of the old rating. The default is `preserve`, and an empty value means the same. Any other value stops the run.
-
-If a write gets no answer, Starsplice reads the film before it tries once more. If a run stops halfway, run it again.
-
-If a `letterboxd_wins` write fails and you switch back to `preserve`, the rating in Plex is kept.
-
-## Keep the database
-
-Ratings and a record of every write are stored in `data/starsplice.db` unless `STARSPLICE_DB` says otherwise. Keep this file and back it up. Without it, Starsplice no longer knows which ratings are its own. It then treats every rating in Plex as yours, and won't update them.
-
-A database belongs to one Plex server, library, account and Letterboxd username. Starsplice refuses to use it with another. To use another, set `STARSPLICE_DB` to a new file.
-
-## Read new ratings from the feed
-
-Set `LETTERBOXD_USERNAME` to your Letterboxd username. Then `sync` reads your public RSS feed first, so a film you rate in your diary reaches Plex without a new export. A preview reads the feed too, and saves what it read in the database. It still writes nothing to Plex. Check the username and the preview: a wrong username that exists would store someone else's ratings.
-
-If the feed can't be read, `sync` carries on with the ratings it already has and exits with status 1.
-
-The feed only holds your 10 most recent viewings. It can't show:
-
-- ratings you gave without a diary entry
-- edits to entries that have left the feed
-- removed ratings or entries
-
-Import a new export for the first two. Starsplice never removes a rating. If it warns that ratings may have been missed, import a new export to fill the gap.
-
-## Which rating counts
-
-The latest one. A rating from an export counts from the export time. A diary entry counts from when it was published. If you change or add its score later, it counts from when Starsplice first saw that. An older export never replaces a newer one.
-
-An export and a diary entry are the same film if the title and year are exactly equal and nothing else could be meant. Your mapping joins them too. If the two can't be joined but lead to the same Plex film, their scores must agree. If they don't, nothing is written, and you can use `map` to say which film is which. If the latest ratings of one film differ and have the same time, nothing is written.
-
-## How films are matched
-
-Starsplice tries these in order and stops at the first that finds a film:
-
-1. Your own mapping (see below).
-2. For a film in your feed, the TMDB ID the feed gives. If it isn't in your library, the film is missing, and no title is tried.
-3. The same title and year.
-4. The same year, ignoring punctuation, symbols and spaces. Plex's original title counts too.
-5. The same comparison, with a year that differs by one.
-
-The one-year rule only applies when no film fits in the exact year, and only to films Plex has a TMDB ID for. A difference of two or more years never matches. The summary counts these matches on their own line, so check them in the report before writing.
-
-If two different films fit equally well, the rating is ambiguous and nothing is written. If two ratings from your export lead to one film, the stricter match wins. A tie writes neither.
-
-Every copy of a film with the same TMDB ID gets the rating, such as two editions. If one copy has a conflicting rating, none is written, unless the policy is `letterboxd_wins`.
-
-## Map a film yourself
-
-Give the film's link from `ratings.csv` and its TMDB ID. The mapping is kept when you import again.
+Run commands in the running container. To import, put `ratings.csv` in the data folder, and delete it afterwards:
 
 ```sh
-uv run starsplice map https://boxd.it/example 12345
-uv run starsplice map https://boxd.it/example --remove
+docker exec starsplice starsplice check
+docker exec starsplice starsplice import /data/ratings.csv --exported-at 2026-01-15-09-30-utc
+docker exec starsplice starsplice sync --report /data/report.csv
 ```
 
-A mapped film is only looked for by that ID. If it isn't in your library, the rating is missing.
+Turn on writes by setting `APPLY_ENABLED` to `"true"` in the stack and deploying it again.
 
-## See each result
+**To move an existing data folder here,** stop the old container and leave it stopped. Copy what is inside its `data` folder into the new one and run the `chown` line above. Keep the same server, library, account and username. Start with writes off and check that the preview shows your earlier ratings as `unchanged`.
 
-```sh
-uv run starsplice sync --report report.csv
-```
+## More
 
-The CSV file has a row for each rating, and one more for each extra copy or ambiguous film. It shows the result, the reason, what Plex has, and in `source` whether the rating came from the `csv` or the `feed`. A film known only from the feed has no link. `score` and `plex_rating` use Plex's scale of 1 to 10. It works with `--apply` too. It replaces an earlier report, but never any other file.
-
-**The report holds your personal film ratings.** Don't share it or commit it.
+- [Reference](docs/REFERENCE.md): how films are matched, which rating counts, `serve` settings, and running without Docker.
+- [Security](SECURITY.md): what Starsplice does with your token, and how to report a problem.
+- [Releases](https://github.com/xdaybreakerx/starsplice/releases): what changed.
+- [Specification](docs/SPEC.md)
 
 ## Develop
 
@@ -240,8 +297,8 @@ mise run check    # formatting, lint, types and tests
 mise run verify   # everything CI runs, including the secret scan and the container test
 ```
 
-`verify` needs Docker. `mise run smoke` runs only the container test.
+Set up as in [running without Docker](docs/REFERENCE.md#run-without-docker). `verify` needs Docker. `mise run smoke` runs only the container test.
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). The image also holds other software under its own licences, among them Python and Debian packages. Their licence texts are inside the image, under `/usr/share/doc`, `/usr/local/lib/python3.15` and `/app/.venv`. Some of it is under the GPL. The source of the Debian packages is at [snapshot.debian.org](https://snapshot.debian.org), and `dpkg-query -W` in the image lists their versions. The source of Python is at [python.org](https://www.python.org/downloads/source/).
