@@ -72,8 +72,9 @@ def binding(tmp_path: Path) -> dict[str, str]:
 
 
 def dump(tmp_path: Path) -> list[str]:
+    """Everything stored but the times and counts of runs."""
     with closing(sqlite3.connect(database(tmp_path))) as connection:
-        return list(connection.iterdump())
+        return [line for line in connection.iterdump() if not line.startswith('INSERT INTO "runs"')]
 
 
 def harbour(key: int = 10, rating: float | None = None, tmdb_id: int | None = 5) -> Film:

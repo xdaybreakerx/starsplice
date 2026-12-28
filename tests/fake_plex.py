@@ -88,6 +88,10 @@ class FakePlex:
     libraries: list[tuple[str, str]] = field(
         default_factory=lambda: [("movie", "Movies"), ("show", "Shows")]
     )
+    # The server has gone: every connection closes without an answer.
+    gone: bool = False
+    # The server goes when it's asked for a path ending like this.
+    gone_at: str = ""
 
     @property
     def writes(self) -> list[str]:
@@ -100,6 +104,9 @@ class FakePlex:
         self.requests.append((method, target))
         self.received.append(f"{target} {dict(headers)}")
         url = urlsplit(target)
+        self.gone = self.gone or (bool(self.gone_at) and url.path.endswith(self.gone_at))
+        if self.gone:
+            return None
         if (method, url.path) == ("GET", "/identity"):
             return 200, f'<MediaContainer machineIdentifier="{self.server_id}" version="1.0"/>'
         token = headers.get("X-Plex-Token")
