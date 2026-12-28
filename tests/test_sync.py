@@ -1,27 +1,13 @@
 """Runs the installed command with real PlexAPI and SQLite against a fake Plex server."""
 
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
-from fake_plex import TOKEN, FakePlex, Film, fake_plex
+from fake_plex import Film, fake_plex, run
 
 HEADER = "Date,Name,Year,Letterboxd URI,Rating\n"
 ROW = "2024-01-02,An Invented Film,2001,https://boxd.it/test1,3.5\n"
-
-
-def run(
-    tmp_path: Path, *args: str, plex: FakePlex | None = None, **changes: str
-) -> subprocess.CompletedProcess[str]:
-    settings = {
-        "PLEX_URL": plex.url if plex else "",
-        "PLEX_TOKEN": TOKEN,
-        "PLEX_LIBRARY": "Movies",
-        "STARSPLICE_DB": str(tmp_path / "state" / "starsplice.db"),
-    }
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)} | settings | changes
-    return subprocess.run(["starsplice", *args], capture_output=True, text=True, env=env)
 
 
 def import_csv(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
