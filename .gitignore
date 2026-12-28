@@ -1,0 +1,19 @@
+.env
+.env.*
+!.env.example
+.venv*/
+__pycache__/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+.DS_Store
+# Private exports, state and tokens
+/data/
+/imports/
+/secrets/
+*.csv
+*.db
+*.zip

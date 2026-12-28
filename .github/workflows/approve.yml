@@ -1,0 +1,66 @@
+name: Approve
+run-name: Approve pull request ${{ inputs.pull_request }}
+
+# For the owner only. Lets through a pull request that policy is holding, for the
+# one commit that was reviewed. A later push needs a new approval, and `verify`
+# still has to pass.
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Pull request number
+        required: true
+      commit:
+        description: The commit you reviewed, at least its first 7 characters
+        required: true
+
+permissions: {}
+
+jobs:
+  approve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Approve the reviewed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.triggering_actor }}
+          BRANCH: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          NUMBER: ${{ inputs.pull_request }}
+          COMMIT: ${{ inputs.commit }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+
+          [ "$ACTOR" = "$OWNER" ] || stop 'Only the owner can approve.'
+          [ "$BRANCH" = "$DEFAULT_BRANCH" ] || stop "Run this from $DEFAULT_BRANCH."
+          [[ $NUMBER =~ ^[0-9]+$ ]] || stop 'The pull request must be a number.'
+          [[ $COMMIT =~ ^[0-9a-f]{7,40}$ ]] || stop 'The commit must be 7 to 40 characters of its SHA.'
+
+          pr=$(gh api "repos/$REPO/pulls/$NUMBER")
+          [ "$(jq -r .state <<<"$pr")" = open ] || stop "Pull request $NUMBER is not open."
+          head=$(jq -r .head.sha <<<"$pr")
+          [[ $head == "$COMMIT"* ]] || stop "Pull request $NUMBER is now at ${head:0:7}. Review that commit first."
+
+          titles='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ]'
+          jq -e --arg titles "$titles" '.title | test($titles)' <<<"$pr" >/dev/null || stop 'Fix the title first.'
+
+          # Newest first. Never replace a failure, an incomplete classification or
+          # a hold from a different PR pointing to the same commit.
+          gh api --paginate "repos/$REPO/commits/$head/statuses?per_page=100" |
+            jq -se --arg n "$NUMBER" 'add // [] | map(select(.context == "policy")) | first |
+              .creator.login == "github-actions[bot]" and .state == "pending" and
+              (.description | startswith("Waiting for the owner on #\($n). "))' >/dev/null ||
+            stop 'There is no current owner hold for this pull request. Check Policy first.'
+
+          gh api "repos/$REPO/statuses/$head" --silent -f context=policy -f state=success \
+            -f description="Approved by the owner for #$NUMBER" -f target_url="$RUN"
+          echo "Approved $head." | tee -a "$GITHUB_STEP_SUMMARY"

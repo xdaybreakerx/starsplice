@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Local freshness check only. The caller still needs CI and behavioural proof.
+set -euo pipefail
+stop() {
+  echo "$1" >&2; exit 1
+}
+root=$(git rev-parse --show-toplevel)
+[ "$root" = "$(pwd -P)" ] || stop 'Run from the repository root.'
+record=$(git rev-parse --git-path deliver-verified)
+head=$(git rev-parse --verify HEAD)
+clean() {
+  local changes
+  changes=$(git status --porcelain --untracked-files=normal)
+  [ -z "$changes" ] || stop 'Commit or isolate outstanding changes before proving this revision.'
+  [ "$(git rev-parse HEAD)" = "$head" ] || stop 'HEAD moved during verification.'
+}
+
+case ${1:-} in
+  run)
+    # Invalidate even a previous pass at the same SHA before attempting a rerun.
+    rm -f "$record"
+    clean
+    mise run verify
+    clean
+    printf '%s\n' "$head" >"$record"
+    ;;
+  check)
+    clean
+    [ -f "$record" ] && [ "$(cat "$record")" = "$head" ] || stop 'No current local verification. Run prove run.'
+    ;;
+  *) stop 'Usage: bash .agents/skills/deliver/scripts/prove run|check' ;;
+esac
+printf '%s\n' "$head"

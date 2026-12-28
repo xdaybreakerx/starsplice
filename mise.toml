@@ -1,0 +1,57 @@
+# Tools and commands for this project. `mise tasks` lists them.
+# After changing a version, run `mise lock` and commit mise.lock.
+min_version = "2026.12.0"
+
+[tools]
+actionlint = "1.7.12"
+gitleaks = "8.30.1"
+shellcheck = "0.12.0" # actionlint uses it on workflow scripts
+uv = "0.14.0"
+zizmor = "1.33.1"
+
+[settings]
+lockfile = true
+
+[tasks.update]
+description = "Update the tools above to releases at least a week old. Dependabot can't"
+run = "mise upgrade --bump --no-global --minimum-release-age 7d"
+
+[tasks.setup]
+description = "Install Python and the dependencies. Safe to rerun"
+run = "uv sync --locked"
+
+[tasks.fmt]
+description = "Format the code"
+run = "uv run --locked ruff format"
+
+[tasks."fmt:check"]
+description = "Check formatting"
+depends = ["setup"]
+run = "uv run --locked ruff format --check"
+
+[tasks.lint]
+description = "Lint the code and workflows"
+depends = ["setup"]
+run = ["uv run --locked ruff check", "actionlint"]
+
+[tasks.types]
+description = "Check types"
+depends = ["setup"]
+run = "uv run --locked mypy"
+
+[tasks.test]
+description = "Run the tests"
+depends = ["setup"]
+run = "uv run --locked pytest"
+
+[tasks.scan]
+description = "Look for committed secrets and unsafe workflows"
+run = ["gitleaks git --no-banner --redact", "zizmor --offline --strict-collection .github"]
+
+[tasks.check]
+description = "Fast checks: formatting, lint, types and tests"
+depends = ["fmt:check", "lint", "types", "test"]
+
+[tasks.verify]
+description = "Everything that must pass before merging"
+depends = ["check", "scan"]
