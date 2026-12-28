@@ -2,7 +2,7 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, preview the matches and write ratings to films that have none in Plex. It hasn't been tried on a real Plex server yet. The RSS feed, unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, preview the matches and write ratings to films that have none in Plex. `check` and a preview have been tried on a real Plex server. Writes haven't. The RSS feed, unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
 
 ## Set up
 
@@ -36,7 +36,43 @@ uv run starsplice sync           # preview, never writes
 uv run starsplice sync --apply   # write the ratings
 ```
 
-A film needs the same title and year in Plex. Films that are missing, ambiguous or already rated differently are counted and left alone. Ratings are stored in `data/starsplice.db` unless `STARSPLICE_DB` says otherwise.
+Films that are missing, ambiguous or already rated differently are counted and left alone. Ratings are stored in `data/starsplice.db` unless `STARSPLICE_DB` says otherwise.
+
+## How films are matched
+
+Starsplice tries these in order and stops at the first that finds a film:
+
+1. Your own mapping (see below).
+2. The same title and year.
+3. The same year, ignoring punctuation, symbols and spaces. Plex's original title counts too.
+4. The same comparison, with a year that differs by one.
+
+The one-year rule only applies when no film fits in the exact year, and only to films Plex has a TMDB ID for. A difference of two or more years never matches. The summary counts these matches on their own line, so check them in the report before writing.
+
+If two different films fit equally well, the rating is ambiguous and nothing is written. If two ratings lead to one film, the stricter match wins. A tie writes neither.
+
+Every copy of a film with the same TMDB ID gets the rating, such as two editions. If one copy already has a different rating, none is written.
+
+## Map a film yourself
+
+Give the film's link from `ratings.csv` and its TMDB ID. The mapping is kept when you import again.
+
+```sh
+uv run starsplice map https://boxd.it/example 12345
+uv run starsplice map https://boxd.it/example --remove
+```
+
+A mapped film is only looked for by that ID. If it isn't in your library, the rating is missing.
+
+## See each result
+
+```sh
+uv run starsplice sync --report report.csv
+```
+
+The CSV file has a row for each rating, and one more for each extra copy or ambiguous film. It shows the result, the reason, and what Plex has. `score` and `plex_rating` use Plex's scale of 1 to 10. It works with `--apply` too.
+
+**The report holds your personal film ratings.** Don't share it or commit it.
 
 ## Develop
 
