@@ -74,7 +74,13 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
     - SIGTERM and SIGINT stop it at once with exit status 0. The record of writes in item 6 covers an interrupted write.
     - One `serve` at a time per database. Each run of `sync`, `import` and `map` also takes a second lock. If it's taken, the command exits 1, and `serve` skips that run. The locks are `flock` files beside the database, readable only by their owner.
     - Each run logs one line on stdout with a UTC time, preview or applied, and the counts. Problems go to stderr with a time.
-12. **Ship** a non-root container without published ports, with a Compose example. The token comes from a file or an environment variable.
+12. **Ship** a container with a Compose example:
+    - It runs as a fixed non-root user, `1000:1000`, or as any other user that Compose or Docker names. Nothing runs as root to change who owns files.
+    - It publishes no ports. It works with a read-only root filesystem, no capabilities and `no-new-privileges`.
+    - The database is under `/data`. If that can't be written, `serve` stops with one line.
+    - The health check is `status --check`, and SIGTERM stops it at once.
+    - The image holds no tokens, tests or build tools.
+    - The token comes from `PLEX_TOKEN`, or from the file that `PLEX_TOKEN_FILE` names, without the space around it. Setting both is an error. A missing, unreadable, empty or oversized file gives one line that never shows its contents. This applies to every command that needs the token.
 
 ## Won't do in version 1
 

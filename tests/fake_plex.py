@@ -79,6 +79,8 @@ class FakePlex:
     account_id: int = 1001
     # What plex.tv says about the account's access to this server.
     owned: bool = True
+    # The token plex.tv knows the account by.
+    account_token: str = ACCOUNT_TOKEN
     resource_id: str = "fake-server"
     access_token: str = SERVER_TOKEN
     # The server treats a request without a token as the owner's.
@@ -111,7 +113,7 @@ class FakePlex:
             return 200, f'<MediaContainer machineIdentifier="{self.server_id}" version="1.0"/>'
         token = headers.get("X-Plex-Token")
         # The account token is accepted too, so only a test of what was sent can catch a leak.
-        accepted = token in (SERVER_TOKEN, ACCOUNT_TOKEN)
+        accepted = token in (SERVER_TOKEN, self.account_token)
         if not accepted and not (token is None and self.open_access):
             return 401, ""
         if self.refuse:
@@ -160,13 +162,13 @@ class FakePlex:
 
     def respond_tv(self, method: str, target: str, headers: Message[str, str]) -> Reply:
         self.tv_requests.append((method, target))
-        if headers.get("X-Plex-Token") != ACCOUNT_TOKEN:
+        if headers.get("X-Plex-Token") != self.account_token:
             return 401, ""
         path = urlsplit(target).path
         if (method, path) == ("GET", "/api/v2/user"):
             return 200, (
                 f'<user id="{self.account_id}" username="{ACCOUNT_NAME}" title="{ACCOUNT_NAME}"'
-                f' authToken="{ACCOUNT_TOKEN}" scrobbleTypes="1">'
+                f' authToken="{self.account_token}" scrobbleTypes="1">'
                 '<subscription active="0"/><profile/></user>'
             )
         if (method, path) == ("GET", "/api/v2/resources"):
@@ -183,7 +185,9 @@ class FakePlex:
 
 
 @contextmanager
-def _serve(respond: Callable[[str, str, Message[str, str]], Reply | None]) -> Iterator[str]:
+def _serve(
+    respond: Callable[[str, str, Message[str, str]], Reply | None], address: str = "127.0.0.1"
+) -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def reply(self) -> None:
             answer = respond(self.command, self.path, self.headers)
@@ -205,11 +209,11 @@ def _serve(respond: Callable[[str, str, Message[str, str]], Reply | None]) -> It
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ThreadingHTTPServer((address, 0), Handler)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield f"http://{address}:{server.server_port}"
     finally:
         server.shutdown()
         thread.join()
@@ -217,9 +221,12 @@ def _serve(respond: Callable[[str, str, Message[str, str]], Reply | None]) -> It
 
 
 @contextmanager
-def fake_plex(*films: Film) -> Iterator[FakePlex]:
+def fake_plex(*films: Film, address: str = "127.0.0.1") -> Iterator[FakePlex]:
     plex = FakePlex(list(films))
-    with _serve(plex.respond) as plex.url, _serve(plex.respond_tv) as plex.tv_url:
+    with (
+        _serve(plex.respond, address) as plex.url,
+        _serve(plex.respond_tv, address) as plex.tv_url,
+    ):
         yield plex
 
 

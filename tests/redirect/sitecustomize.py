@@ -3,7 +3,8 @@
 PlexAPI always calls https://plex.tv, so those requests go to the fake named by FAKE_PLEX_TV.
 Requests to https://letterboxd.com go to the fake named by FAKE_LETTERBOXD. FAKE_TIMEOUT shortens
 the timeout of those, only if the request set one.
-Looking up or connecting to any host except this computer fails.
+Looking up or connecting to any host except this computer fails. FAKE_HOST names one more that is
+allowed, for the fakes as a container sees them.
 With FAKE_SLEEP naming a folder, a sleep of a minute or more is logged to its file "sleeps" and
 lasts until the test creates its file "wake". While the file named by FAKE_CRASH exists, comparing
 titles raises an unexpected error.
@@ -76,6 +77,10 @@ def normalize(form: Literal["NFC", "NFD", "NFKC", "NFKD"], text: str) -> str:
         raise RuntimeError(f"invented private detail about {text}")
     return _normalize(form, text)
 
+
+# A container reaches the fakes on its host, which has another name there.
+if _host := os.environ.get("FAKE_HOST"):
+    LOCAL |= {_host, *(str(found[4][0]) for found in _getaddrinfo(_host, None))}
 
 time.sleep = sleep  # type: ignore[assignment]
 unicodedata.normalize = normalize

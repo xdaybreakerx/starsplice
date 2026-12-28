@@ -44,6 +44,11 @@ description = "Run the tests"
 depends = ["setup"]
 run = "uv run --locked pytest"
 
+[tasks.smoke]
+description = "Build the container images and test them. Needs Docker"
+depends = ["setup"]
+run = "uv run --locked pytest tests/container_smoke.py"
+
 [tasks.scan]
 description = "Look for committed secrets and unsafe workflows"
 run = ["gitleaks git --no-banner --redact", "zizmor --offline --strict-collection .github"]
@@ -54,4 +59,4 @@ depends = ["fmt:check", "lint", "types", "test"]
 
 [tasks.verify]
 description = "Everything that must pass before merging"
-depends = ["check", "scan"]
+depends = ["check", "scan", "smoke"]

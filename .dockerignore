@@ -1,0 +1,6 @@
+# Only what the build needs. Everything else, private files included, stays out.
+*
+!pyproject.toml
+!uv.lock
+!LICENSE
+!src/**/*.py
