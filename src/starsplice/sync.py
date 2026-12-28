@@ -9,10 +9,27 @@ from plexapi.video import Movie
 from starsplice.letterboxd import Rating
 from starsplice.matching import Film, Step, match_films
 from starsplice.ownership import CONFLICTS, Verdict, Write, judge
-from starsplice.plex import Library, NoAnswer, PlexError, current_score, rate, reread
+from starsplice.plex import (
+    Library,
+    NoAnswer,
+    PlexError,
+    Unreachable,
+    current_score,
+    rate,
+    reread,
+)
 from starsplice.store import Store
 
-OUTCOMES = ("to write", "written", "unchanged", "missing", "ambiguous", "conflicting", "failed")
+OUTCOMES = (
+    "to write",
+    "written",
+    "unchanged",
+    "missing",
+    "ambiguous",
+    "conflicting",
+    "failed",
+    "not tried",
+)
 
 
 @dataclass(frozen=True)
@@ -25,6 +42,13 @@ class Result:
     copies: tuple[tuple[Film, Movie], ...]
     # It writes, or would write, over a differing or cleared Plex rating.
     replaces: bool = False
+
+
+@dataclass(frozen=True)
+class Synced:
+    results: list[Result]
+    # Why the run stopped before trying every rating, if it did.
+    stopped: str | None = None
 
 
 # Why a copy's rating is left alone, or what a write replaces.
@@ -63,15 +87,18 @@ def sync(
     *,
     apply: bool,
     letterboxd_wins: bool,
-) -> list[Result]:
+) -> Synced:
     movies = library.films()
     results = []
+    stopped = None
     for rating, match in zip(ratings, match_films(ratings, list(movies), overrides), strict=True):
         if match.duplicate:
             continue
         reason = match.reason
         replaces = False
-        if rating.tied:
+        if stopped:
+            outcome = "not tried"
+        elif rating.tied:
             outcome = "ambiguous"
             reason = "the newest ratings of this film differ"
         elif match.ambiguous:
@@ -92,6 +119,9 @@ def sync(
             except PlexError as error:
                 outcome = "failed"
                 reason += f"; {error}"
+                # Every other write would only wait for the same silence.
+                if isinstance(error, Unreachable):
+                    stopped = str(error)
         results.append(
             Result(
                 rating,
@@ -102,7 +132,7 @@ def sync(
                 replaces,
             )
         )
-    return results
+    return Synced(results, stopped)
 
 
 def _outcome(

@@ -21,7 +21,11 @@ class PlexError(Exception):
     """Plex can't be used. The message is safe to show: it has no token or address."""
 
 
-class NoAnswer(PlexError):
+class Unreachable(PlexError):
+    """A request to Plex or plex.tv didn't get through."""
+
+
+class NoAnswer(Unreachable):
     """A write got no answer, so Plex may or may not have it."""
 
 
@@ -62,7 +66,7 @@ def _safe_errors(failures: _Failures = PLEX) -> Iterator[None]:
     except PlexApiException as error:
         raise PlexError(failures.refused) from error
     except RequestException as error:
-        raise PlexError(failures.unreachable) from error
+        raise Unreachable(failures.unreachable) from error
     except Exception as error:
         raise PlexError(failures.unreadable) from error
 
@@ -95,9 +99,13 @@ def _machine_identifier(url: str) -> str:
     return identifier
 
 
-def _access(token: str, machine_identifier: str) -> _Access:
+def check_token(token: str) -> None:
     if not (token.isascii() and token.isprintable()):
         raise PlexError("PLEX_TOKEN has characters a token can't have: copy it again")
+
+
+def _access(token: str, machine_identifier: str) -> _Access:
+    check_token(token)
     with _safe_errors(PLEX_TV):
         account = MyPlexAccount(token=token)  # type: ignore[no-untyped-call]
         for resource in account.resources():  # type: ignore[no-untyped-call]

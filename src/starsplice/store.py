@@ -1,5 +1,6 @@
 """Keep the Letterboxd ratings and a record of what was written to Plex, in SQLite."""
 
+import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Set
 from contextlib import closing, contextmanager
@@ -55,6 +56,18 @@ CREATE TABLE IF NOT EXISTS writes (
 ) STRICT
 """
 
+# How runs went, for status: the last run, the last success and the last successful feed poll.
+# Times and counts only, never a title or an error.
+RUNS = """
+CREATE TABLE IF NOT EXISTS runs (
+    name TEXT PRIMARY KEY CHECK (name IN ('run', 'success', 'poll')),
+    at INTEGER NOT NULL,
+    applied INTEGER CHECK (applied IN (0, 1)),
+    succeeded INTEGER CHECK (succeeded IN (0, 1)),
+    counts TEXT
+) STRICT
+"""
+
 # The one server, library, account and username this database belongs to.
 BINDING = "CREATE TABLE IF NOT EXISTS binding (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT"
 NAMES = {
@@ -75,6 +88,14 @@ class Saved:
     gap: bool  # No viewing is shared with the poll before.
 
 
+@dataclass(frozen=True)
+class Record:
+    at: int
+    applied: bool | None = None
+    succeeded: bool | None = None
+    counts: dict[str, int] | None = None
+
+
 class Store:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -84,6 +105,7 @@ class Store:
         connection.execute(LAST_POLL)
         connection.execute(WRITES)
         connection.execute(BINDING)
+        connection.execute(RUNS)
         columns = [row[1] for row in connection.execute("PRAGMA table_info(ratings)")]
         if "exported_at" not in columns:
             connection.execute("ALTER TABLE ratings ADD COLUMN exported_at INTEGER")
@@ -188,11 +210,27 @@ class Store:
                     "INSERT OR REPLACE INTO feed_viewings VALUES (?, ?, ?, ?, ?, ?)",
                     astuple(viewing),
                 )
+            self._connection.execute(
+                "INSERT OR REPLACE INTO runs (name, at) VALUES ('poll', ?)", [now]
+            )
             self._connection.execute("DELETE FROM feed_last_poll")
             self._connection.executemany(
                 "INSERT INTO feed_last_poll VALUES (?)", [(guid,) for guid in sorted(guids)]
             )
         return Saved(changed, bool(previous) and not previous & guids)
+
+    def record_run(
+        self, applied: bool, succeeded: bool, counts: Mapping[str, int] | None, now: int
+    ) -> None:
+        text = None if counts is None else json.dumps(counts)
+        with self._connection:
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?)",
+                [
+                    (name, now, applied, succeeded, text)
+                    for name in (("run", "success") if succeeded else ("run",))
+                ],
+            )
 
     def feed_ratings(self) -> list[Rating]:
         """Every rated viewing, newest first."""
@@ -223,6 +261,35 @@ class Store:
 
     def overrides(self) -> dict[str, int]:
         return dict(self._connection.execute("SELECT uri, tmdb_id FROM overrides"))
+
+
+def _open_existing(path: Path) -> sqlite3.Connection:
+    # Not read-only, so that SQLite can tidy up after a killed process. It creates nothing.
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
+
+
+def check_database(path: Path) -> None:
+    """Raise sqlite3.Error if the path holds something other than a database."""
+    if path.exists():
+        with closing(_open_existing(path)) as connection:
+            connection.execute("SELECT count(*) FROM sqlite_master")
+
+
+def read_history(path: Path) -> dict[str, Record]:
+    """Read what's stored about runs, changing nothing."""
+    with closing(_open_existing(path)) as connection:
+        # A database from an earlier version has no such table yet.
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'runs'").fetchone():
+            return {}
+        return {
+            name: Record(
+                at,
+                None if applied is None else bool(applied),
+                None if succeeded is None else bool(succeeded),
+                None if counts is None else json.loads(counts),
+            )
+            for name, at, applied, succeeded, counts in connection.execute("SELECT * FROM runs")
+        }
 
 
 @contextmanager

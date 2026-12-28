@@ -6,19 +6,21 @@ import re
 import sqlite3
 import sys
 import time
-from collections import Counter
 from collections.abc import Sequence
 from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from starsplice.feed import FeedError, fetch_feed
+from starsplice import status
 from starsplice.letterboxd import NotAnExport, read_ratings
-from starsplice.plex import Library, PlexError
-from starsplice.ratings import combine, parse_export_time
-from starsplice.report import ReportError, open_report, write_report
-from starsplice.store import BindingError, Store, open_store
-from starsplice.sync import OUTCOMES, sync
+from starsplice.lock import Busy, locked, run_lock_path
+from starsplice.plex import Library, PlexError, check_token
+from starsplice.ratings import parse_export_time
+from starsplice.report import ReportError, open_report
+from starsplice.run import Run, Settings, recorded, run_sync
+from starsplice.serve import hold_signals, problem, serve
+from starsplice.store import BindingError, check_database, open_store
 
 
 class SettingError(Exception):
@@ -56,7 +58,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     mapper.add_argument("link", help="the film's Letterboxd link in ratings.csv")
     mapper.add_argument("tmdb_id", nargs="?", help="the film's TMDB ID")
     mapper.add_argument("--remove", action="store_true", help="forget the mapping")
+    commands.add_parser("serve", help="sync again and again until stopped")
+    statuser = commands.add_parser("status", help="show how serve and the last runs are doing")
+    statuser.add_argument("--check", action="store_true", help="fail unless serve is healthy")
     arguments = parser.parse_args(argv)
+    if arguments.command == "serve":
+        return _serve()
     try:
         if arguments.command == "import":
             return _import(arguments.path, arguments.exported_at)
@@ -64,8 +71,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _check()
         if arguments.command == "map":
             return _map(arguments.link, arguments.tmdb_id, remove=arguments.remove)
+        if arguments.command == "status":
+            (status.check if arguments.check else status.show)(_database())
+            return 0
         return _sync(apply=arguments.apply, report=arguments.report)
+    except Busy:
+        print(
+            "starsplice: another starsplice command is using the database: try again shortly",
+            file=sys.stderr,
+        )
+        return 1
     except (
+        status.Unhealthy,
+        status.NoDatabase,
         SettingError,
         ExportTimeError,
         MappingError,
@@ -85,7 +103,8 @@ def _import(path: Path, exported_at: str | None) -> int:
     exported = _exported_at(exported_at)
     with path.open(encoding="utf-8-sig", newline="") as lines:
         ratings, rejected = read_ratings(lines)
-    with open_store(_database()) as store:
+    database = _database()
+    with locked(run_lock_path(database)), open_store(database) as store:
         store.save(ratings, exported)
     print(f"imported: {len(ratings)}")
     print(f"rejected: {len(rejected)}")
@@ -121,7 +140,8 @@ def _map(link: str, tmdb_id: str | None, *, remove: bool) -> int:
     if remove == (tmdb_id is not None):
         raise MappingError("give either a TMDB ID or --remove")
     number = None if tmdb_id is None else _tmdb_id(tmdb_id)
-    with open_store(_database()) as store:
+    database = _database()
+    with locked(run_lock_path(database)), open_store(database) as store:
         if not store.has_rating(link):
             raise MappingError("no stored rating has that link: copy it from ratings.csv")
         if number is None:
@@ -145,48 +165,97 @@ def _library() -> Library:
     return Library(_setting("PLEX_URL"), _setting("PLEX_TOKEN"), _setting("PLEX_LIBRARY"))
 
 
-def _sync(*, apply: bool, report: Path | None) -> int:
+def _settings() -> Settings:
     username = _username()
     letterboxd_wins = _letterboxd_wins()
-    # Usernames don't depend on case.
-    source = username.lower()
-    library = _library()
-    feed_failed = False
-    # The report is opened first, so that a bad path stops the run before any write.
-    with open_report(report) if report else nullcontext() as file:
-        with open_store(_database()) as store:
-            # Before Letterboxd is asked, and before the poll or any write is stored.
-            store.check(library.identity | ({"username": source} if source else {}))
-            print(f"account: {library.account_name}")
-            if apply:
-                store.bind(library.identity)
-            changed = None
-            if username:
-                try:
-                    changed = _poll(username, store)
-                except FeedError as error:
-                    feed_failed = True
-                    print(f"starsplice: {error}", file=sys.stderr)
-            overrides = store.overrides()
-            ratings = combine(store.ratings(), store.feed_ratings(), overrides)
-            results = sync(
-                ratings, library, overrides, store, apply=apply, letterboxd_wins=letterboxd_wins
-            )
-        counts = Counter(result.outcome for result in results)
+    return Settings(
+        url=_setting("PLEX_URL"),
+        token=_setting("PLEX_TOKEN"),
+        library=_setting("PLEX_LIBRARY"),
+        username=username,
+        letterboxd_wins=letterboxd_wins,
+        database=_database(),
+    )
+
+
+def _sync(*, apply: bool, report: Path | None) -> int:
+    settings = _settings()
+    run = Run(apply)
+
+    def show(counts: dict[str, int]) -> None:
         if not apply:
             print("Preview only. Nothing was written to Plex. Use --apply to write.")
-        for outcome in OUTCOMES:
-            if outcome != ("to write" if apply else "written"):
-                print(f"{outcome}: {counts[outcome]}")
-        near = sum(result.year_differs for result in results)
-        print(f"matched with a year that differs by one: {near}")
-        replacing = sum(result.replaces for result in results)
-        print(f"replacing a differing or cleared Plex rating: {replacing}")
-        if changed is not None:
-            print(f"new or changed feed ratings: {changed}")
-        if file:
-            write_report(file, results)
-    return 1 if counts["failed"] or feed_failed else 0
+        for name, count in counts.items():
+            print(f"{name}: {count}")
+
+    def warn(message: str) -> None:
+        print(f"starsplice: {message}", file=sys.stderr)
+
+    # The report is opened first, so that a bad path stops the command before a run starts.
+    with (
+        locked(run_lock_path(settings.database)),
+        open_report(report) if report else nullcontext() as file,
+        recorded(settings.database, run, warn),
+    ):
+        run_sync(
+            settings,
+            run,
+            report=file,
+            warn=warn,
+            account=lambda name: print(f"account: {name}"),
+            show=show,
+        )
+    return 0 if run.succeeded else 1
+
+
+def _serve() -> int:
+    hold_signals()
+    try:
+        settings = _settings()
+        _check_url(settings.url)
+        check_token(settings.token)
+        apply = _apply_enabled()
+        interval = _interval()
+        try:
+            check_database(settings.database)
+        except OSError, sqlite3.Error:
+            raise SettingError("STARSPLICE_DB names a file that isn't a database") from None
+        try:
+            serve(settings, apply=apply, interval=interval)
+        except Busy:
+            problem("serve is already running on this database")
+        except OSError:
+            problem("can't use the database's folder: check STARSPLICE_DB")
+    except (SettingError, PlexError) as error:
+        problem(str(error))
+    return 1
+
+
+def _check_url(url: str) -> None:
+    try:
+        parts = urlsplit(url)
+        # Reading the port checks that it's a number.
+        usable = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        usable = False
+    if not usable:
+        raise SettingError("PLEX_URL must be an address such as http://plex:32400")
+
+
+def _apply_enabled() -> bool:
+    value = os.environ.get("APPLY_ENABLED", "").strip()
+    if value not in ("", "false", "true"):
+        raise SettingError("APPLY_ENABLED must be true or false")
+    return value == "true"
+
+
+def _interval() -> int:
+    text = os.environ.get("SYNC_INTERVAL_SECONDS", "").strip() or "3600"
+    # Nine digits are decades, and longer waits than a sleep can take are pointless.
+    number = int(text) if text.isascii() and text.isdigit() and len(text) < 10 else 0
+    if number < 300:
+        raise SettingError("SYNC_INTERVAL_SECONDS must be a whole number, 300 or more")
+    return number
 
 
 def _username() -> str:
@@ -202,22 +271,6 @@ def _letterboxd_wins() -> bool:
     if policy not in ("preserve", "letterboxd_wins"):
         raise SettingError("CONFLICT_POLICY must be preserve or letterboxd_wins")
     return policy == "letterboxd_wins"
-
-
-def _poll(username: str, store: Store) -> int:
-    """Read the feed and store it. Return the number of new or changed ratings."""
-    feed = fetch_feed(username)
-    saved = store.save_poll(feed.viewings, feed.guids, _now(), username.lower())
-    if feed.malformed:
-        entries = "entry that is" if feed.malformed == 1 else "entries that are"
-        print(f"starsplice: skipped {feed.malformed} feed {entries} malformed", file=sys.stderr)
-    if saved.gap:
-        print(
-            "starsplice: some ratings may have been missed since the last poll:"
-            " import a new CSV to fill the gap",
-            file=sys.stderr,
-        )
-    return saved.changed
 
 
 def _now() -> int:

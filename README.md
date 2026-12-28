@@ -2,7 +2,7 @@
 
 Starsplice copies your Letterboxd film ratings to your Plex library. Rate a film on Letterboxd and Plex shows the same score, without rating it twice.
 
-**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. `check` and a preview have been tried on a real Plex server, and a real feed has been read. Writes still haven't been tried on a real server. Unattended runs and the container come later. The [specification](docs/SPEC.md) describes version 1.
+**Status:** early development. Starsplice can check which Plex account it acts as, import a Letterboxd export, read your public RSS feed, preview the matches, write ratings to Plex and later update the ones it wrote. On one real Plex server, a full export has been imported and written, and nothing but the ratings changed. `serve` has previewed there and read a real feed, but hasn't written to a real server yet. The container comes later. The [specification](docs/SPEC.md) describes version 1.
 
 ## Set up
 
@@ -39,6 +39,40 @@ uv run starsplice sync --apply   # write the ratings
 `--exported-at` says when the export was made. The time is in the name of the zip file Letterboxd gave you. You can also write it with a timezone, such as `2026-12-28T17:27+13:00`.
 
 Films that are missing or ambiguous are counted and left alone.
+
+## Run it unattended
+
+```sh
+uv run starsplice serve
+```
+
+`serve` syncs at once, then every hour. Set `SYNC_INTERVAL_SECONDS` to change that. The least is 300, so that Letterboxd isn't asked too often. It stops on Ctrl-C or SIGTERM.
+
+**It only previews unless you turn writes on.** Check a preview and its report first. Then set `APPLY_ENABLED=true` and start `serve` again. `sync` ignores this setting and still needs `--apply`.
+
+Each run logs one line with the time in UTC and the counts. Problems go to stderr. The log holds no film titles, tokens, addresses or usernames.
+
+A failed run doesn't stop `serve`. If it can't reach your Plex server or plex.tv, it tries again after 1, 5 and 15 minutes, then goes back to the usual interval. If Plex goes away while ratings are being written, the run stops. The summary line `not tried` counts what was left.
+
+Settings are read when `serve` starts. Restart it after you change one.
+
+### See how it's doing
+
+Run this from the same folder, or with the same `STARSPLICE_DB`:
+
+```sh
+uv run starsplice status
+```
+
+It shows whether `serve` is running, the last run and its counts, the last successful sync and the last successful feed poll. A running `serve` may still be failing, so check the last success too. `status` contacts nothing.
+
+`uv run starsplice status --check` is for health checks. It exits with status 1 if `serve` isn't running, or if no run has succeeded within three intervals.
+
+### Import while it runs
+
+Run `import` or `map` as usual, with `serve` still running. The next run uses the new ratings. If a run is going on, the command says to try again shortly. If an `import` is going on when a run is due, `serve` skips that run.
+
+Only one run, `import` or `map` works on the database at a time. A second `serve` on it exits. Small lock files beside the database see to that. Keep the database on a local disk, because locks may not work on a network share.
 
 ## Which ratings Starsplice may change
 

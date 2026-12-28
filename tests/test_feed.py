@@ -262,7 +262,9 @@ def test_polling_the_same_feed_twice_adds_nothing(tmp_path: Path) -> None:
             result = poll(tmp_path, plex, box)
             assert result.stderr == ""
             connection = sqlite3.connect(database)
-            dumps.append(list(connection.iterdump()))
+            # The times and counts of runs differ, as they should.
+            lines = connection.iterdump()
+            dumps.append([line for line in lines if not line.startswith('INSERT INTO "runs"')])
             connection.close()
         assert dumps[0] == dumps[1]
         assert "new or changed feed ratings: 0\n" in result.stdout
