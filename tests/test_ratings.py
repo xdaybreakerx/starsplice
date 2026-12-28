@@ -122,6 +122,17 @@ def test_a_mapping_joins_a_csv_rating_to_the_feed_film_it_names() -> None:
     assert (rating.uri, rating.score, rating.title) == ("a", 9, "Le Port")
 
 
+@pytest.mark.parametrize("score", [4, 9], ids=["another score", "the same score"])
+def test_a_looser_match_never_blocks_a_csv_film_that_is_in_the_feed(score: int) -> None:
+    remake = Rating("b", "Paper Harbour", 2002, score)
+    ratings = combine([csv(4, 1), remake], [fed(9, 2)], {})
+    matches = match_films(ratings, [Film(1, "Paper Harbour", 2001, tmdb_id=5)], {})
+    by_link = {rating.uri: match for rating, match in zip(ratings, matches, strict=True)}
+
+    assert (by_link["a"].ambiguous, by_link["a"].duplicate) == (False, False)
+    assert (by_link["b"].ambiguous, by_link["b"].duplicate) == (True, False)
+
+
 def test_a_doctype_is_refused() -> None:
     document = (
         b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "b">]><rss><channel>&a;</channel></rss>'

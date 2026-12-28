@@ -108,8 +108,8 @@ class _Index:
 def _settle_rivals(ratings: Sequence[Rating], matches: list[Match]) -> list[Match]:
     """Let only one rating have each film.
 
-    Ratings from the CSV alone: the strictest match wins, and none if two tie. Once the feed is
-    involved, ratings for one film must agree, and then they count once.
+    Two films from the CSV: the strictest match wins, and none if two tie. A film known only from
+    the feed may be one of the CSV's films, so their scores must agree, and then they count once.
     """
     claims: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
     for position, match in enumerate(matches):
@@ -117,12 +117,13 @@ def _settle_rivals(ratings: Sequence[Rating], matches: list[Match]) -> list[Matc
             claims[_identity(match.films[0])].append(position)
     settled = list(matches)
     for rivals in claims.values():
-        from_feed = [ratings[position].tmdb_id is not None for position in rivals]
+        # Without a link, a rating may be the same Letterboxd film as one from the CSV.
+        unlinked = [not ratings[position].uri for position in rivals]
         if any(ratings[position].tied for position in rivals):
             _refuse(settled, rivals, "the newest ratings of this film differ")
         elif len(rivals) == 1:
             continue
-        elif any(from_feed) and not all(from_feed):
+        elif any(unlinked):
             if len({ratings[position].score for position in rivals}) > 1:
                 _refuse(settled, rivals, "the CSV and the feed give this film different scores")
                 continue
