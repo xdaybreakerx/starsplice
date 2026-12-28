@@ -1,4 +1,4 @@
-"""Read a Letterboxd ratings export."""
+"""Read a Letterboxd ratings export, and hold one rating from any source."""
 
 import csv
 from collections.abc import Iterable
@@ -7,14 +7,21 @@ from dataclasses import dataclass
 COLUMNS = ("Date", "Name", "Year", "Letterboxd URI", "Rating")
 # Whole half-stars, which is also the score Plex uses.
 SCORES = {f"{score / 2:g}": score for score in range(1, 11)}
+# The time of a CSV rating stored without an export time: older than any real time.
+UNDATED = -(2**62)
 
 
 @dataclass(frozen=True)
 class Rating:
+    # The film's link in ratings.csv. Empty for a film known only from the feed.
     uri: str
     title: str
     year: int
     score: int
+    tmdb_id: int | None = None  # Known only from the feed.
+    source: str = "csv"
+    time: int = UNDATED  # UTC seconds: when this score counts from.
+    tied: bool = False  # The newest ratings of this film have different scores.
 
 
 class NotAnExport(Exception):

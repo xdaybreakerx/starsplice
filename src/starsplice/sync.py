@@ -28,8 +28,13 @@ def sync(
     movies = library.films()
     results = []
     for rating, match in zip(ratings, match_films(ratings, list(movies), overrides), strict=True):
+        if match.duplicate:
+            continue
         reason = match.reason
-        if match.ambiguous:
+        if rating.tied:
+            outcome = "ambiguous"
+            reason = "the newest ratings of this film differ"
+        elif match.ambiguous:
             outcome = "ambiguous"
         elif not match.films:
             outcome = "missing"

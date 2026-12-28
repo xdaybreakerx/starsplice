@@ -1,4 +1,4 @@
-"""A small Plex server and plex.tv that speak HTTP and record every request.
+"""A small Plex server, plex.tv and Letterboxd that speak HTTP and record every request.
 
 Also runs the installed command against them.
 """
@@ -6,6 +6,7 @@ Also runs the installed command against them.
 import os
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -165,6 +166,9 @@ def _serve(respond: Callable[[str, str, Message[str, str]], Reply]) -> Iterator[
         def reply(self) -> None:
             status, body = respond(self.command, self.path, self.headers)
             self.send_response(status)
+            # A redirect's body is where it points.
+            if 300 <= status < 400:
+                self.send_header("Location", body)
             self.send_header("Content-Length", str(len(body.encode())))
             self.end_headers()
             self.wfile.write(body.encode())
@@ -192,6 +196,30 @@ def fake_plex(*films: Film) -> Iterator[FakePlex]:
         yield plex
 
 
+@dataclass
+class FakeLetterboxd:
+    body: str = ""
+    status: int = 200
+    # Seconds to wait before answering.
+    delay: float = 0
+    url: str = ""
+    requests: list[tuple[str, str]] = field(default_factory=list)
+    agents: list[str | None] = field(default_factory=list)
+
+    def respond(self, method: str, target: str, headers: Message[str, str]) -> Reply:
+        self.requests.append((method, target))
+        self.agents.append(headers.get("User-Agent"))
+        time.sleep(self.delay)
+        return self.status, self.body
+
+
+@contextmanager
+def fake_letterboxd(body: str = "") -> Iterator[FakeLetterboxd]:
+    letterboxd = FakeLetterboxd(body)
+    with _serve(letterboxd.respond) as letterboxd.url:
+        yield letterboxd
+
+
 def environment(tmp_path: Path, plex: FakePlex | None = None) -> dict[str, str]:
     return {
         "PATH": os.environ["PATH"],
@@ -199,6 +227,7 @@ def environment(tmp_path: Path, plex: FakePlex | None = None) -> dict[str, str]:
         "PYTHONPATH": str(REDIRECT),
         "NO_PROXY": "*",
         "FAKE_PLEX_TV": plex.tv_url if plex else "http://127.0.0.1:1",
+        "FAKE_LETTERBOXD": "http://127.0.0.1:1",
         "PLEX_URL": plex.url if plex else "",
         "PLEX_TOKEN": ACCOUNT_TOKEN,
         "PLEX_LIBRARY": "Movies",

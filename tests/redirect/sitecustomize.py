@@ -1,6 +1,8 @@
 """Test only. Put this folder on PYTHONPATH to keep a Python process off the internet.
 
 PlexAPI always calls https://plex.tv, so those requests go to the fake named by FAKE_PLEX_TV.
+Requests to https://letterboxd.com go to the fake named by FAKE_LETTERBOXD. FAKE_TIMEOUT shortens
+the timeout of those, only if the request set one.
 Looking up or connecting to any host except this computer fails.
 """
 
@@ -28,6 +30,11 @@ def send(
     if request.url and request.url.startswith("https://plex.tv/"):
         fake = os.environ.get("FAKE_PLEX_TV", "http://127.0.0.1:1")
         request.url = fake + request.url.removeprefix("https://plex.tv")
+    elif request.url and request.url.startswith("https://letterboxd.com/"):
+        fake = os.environ.get("FAKE_LETTERBOXD", "http://127.0.0.1:1")
+        request.url = fake + request.url.removeprefix("https://letterboxd.com")
+        if kwargs.get("timeout") is not None and "FAKE_TIMEOUT" in os.environ:
+            kwargs["timeout"] = float(os.environ["FAKE_TIMEOUT"])
     return _send(session, request, **kwargs)
 
 

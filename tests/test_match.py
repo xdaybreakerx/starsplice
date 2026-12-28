@@ -20,6 +20,7 @@ COLUMNS = [
     "edition",
     "tmdb_id",
     "plex_rating",
+    "source",
 ]
 
 
@@ -34,7 +35,8 @@ def load(tmp_path: Path, *ratings: tuple[str, int]) -> None:
         rows.writerow(["Date", "Name", "Year", "Letterboxd URI", "Rating"])
         for number, (title, year) in enumerate(ratings, start=1):
             rows.writerow(["2024-01-02", title, year, link(number), "3.5"])
-    assert run(tmp_path, "import", "ratings.csv").returncode == 0
+    exported = ["--exported-at", "2024-01-03T00:00:00Z"]
+    assert run(tmp_path, "import", "ratings.csv", *exported).returncode == 0
 
 
 def sync(tmp_path: Path, plex: FakePlex, *args: str) -> subprocess.CompletedProcess[str]:
@@ -404,6 +406,7 @@ def test_the_report_lists_every_rating_copy_and_candidate(tmp_path: Path, apply:
         several = "year differs by one, but several films fit"
         differs = "year differs by one; a copy has a different rating in Plex"
         blank = ["", "", "", "", ""]
+        assert {row.pop() for row in rows[1:]} == {"csv"}
         assert sorted(rows[1:]) == sorted(
             [
                 [outcome, "same title and year", *glass, "Theatrical", "5", new],

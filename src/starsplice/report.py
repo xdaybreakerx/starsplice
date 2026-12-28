@@ -23,6 +23,7 @@ COLUMNS = (
     "edition",
     "tmdb_id",
     "plex_rating",
+    "source",
 )
 
 
@@ -53,7 +54,8 @@ def open_report(path: Path) -> Iterator[TextIO]:
 
 
 def _is_report(path: Path) -> bool:
-    header = ",".join(COLUMNS).encode()
+    # Earlier reports lack the last column, so only the ones before it are compared.
+    header = ",".join(COLUMNS[:-1]).encode()
     with path.open("rb") as file:
         return file.read(len(header)) == header
 
@@ -73,7 +75,7 @@ def write_report(file: TextIO, results: Iterable[Result]) -> None:
             rating.score,
         )
         if not result.copies:
-            writer.writerow((*start, "", "", "", "", ""))
+            writer.writerow((*start, "", "", "", "", "", rating.source))
         for film, movie in result.copies:
             current = current_score(movie)
             writer.writerow(
@@ -84,5 +86,6 @@ def write_report(file: TextIO, results: Iterable[Result]) -> None:
                     film.edition,
                     film.tmdb_id,
                     "" if current is None else f"{current:g}",
+                    rating.source,
                 )
             )

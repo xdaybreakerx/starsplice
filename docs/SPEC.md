@@ -41,16 +41,17 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
 
 ## Must do
 
-1. **Import** `ratings.csv`. Check the header and each row, report rejected rows and keep the valid ones. Importing the same file again changes nothing.
-2. **Poll** the feed every 60 minutes by default. Use the rated films and skip everything else. A missing rating or entry is never a deletion. A failed or malformed response changes no stored rating. Warn when no viewing overlaps the previous poll, because some may have been missed.
-3. **Order** competing ratings with one rule: the later of the CSV export time and the feed entry time wins. A changed score on a known feed entry counts from when it was first seen.
+1. **Import** `ratings.csv` with the time it was exported (`--exported-at`: ISO 8601 with a timezone, or the form in the export's zip name). A time without a timezone or in the future is refused. Check the header and each row, report rejected rows and keep the valid ones. A stored rating is replaced only by an export that is as new or newer, and a film absent from a newer export keeps its rating. Importing the same file again changes nothing. Ratings stored without an export time count as older than anything.
+2. **Poll** the feed when `LETTERBOXD_USERNAME` is set, before matching, previews included. `serve` polls every 60 minutes by default. The username may hold only letters, digits and underscores. Requests go only to `https://letterboxd.com`, with a timeout, a size limit and no redirects, and a document with a DOCTYPE is refused. Use the rated films and skip everything else, including lists and TV entries. A malformed entry is skipped and counted. A missing rating or entry is never a deletion. A failed or unreadable response changes no stored rating: the sync carries on with what is stored and exits 1. Each poll is stored whole or not at all. Warn when no viewing overlaps the previous successful poll, because some may have been missed.
+3. **Order** competing ratings with one rule: the latest time wins. A CSV rating's time is its export time. A feed entry's time is its publication time, or the time it was first seen if the publication time is still in the future. When a known entry gains a score or changes it, its time becomes the moment that was first seen. If the latest times are equal and the scores differ, the film is ambiguous and nothing is written. A CSV rating and feed entries are one Letterboxd film when the user's mapping of the CSV link names the entries' TMDB ID, or when title and year are exactly equal and neither side has another candidate.
 4. **Match** each rating by the first of these steps that finds a film:
     1. The user's mapping of the film's link to a TMDB ID. If that ID isn't in the library, the film is missing.
-    2. The same normalised title and year.
-    3. The same year, and the same title once punctuation, symbols and spaces are removed. Plex's title and original title both count.
-    4. The same comparison, with a year that differs by exactly one, for films with a TMDB ID. Count these matches separately.
+    2. The feed's TMDB ID, for a film with a feed entry, whichever rating counts. If that ID isn't in the library, the film is missing. No title is tried.
+    3. The same normalised title and year.
+    4. The same year, and the same title once punctuation, symbols and spaces are removed. Plex's title and original title both count.
+    5. The same comparison, with a year that differs by exactly one, for films with a TMDB ID. Count these matches separately.
 
-    Films with different TMDB IDs found by one step are ambiguous. A film without an ID counts on its own. If two ratings lead to one film, the earlier step wins and a tie writes neither. Report missing and ambiguous films, keep their ratings and try again on each sync.
+    Films with different TMDB IDs found by one step are ambiguous. A film without an ID counts on its own. If two films in the CSV lead to one film, the earlier step wins and a tie writes neither. If a film known only from the feed and one in the CSV lead to one film, they are written only if their scores agree, and count once. Otherwise both are ambiguous. Report missing and ambiguous films, keep their ratings and try again on each sync.
 5. **Compare** with Plex before every write. An equal rating needs no write. Update a rating Starsplice wrote earlier only if it is still the value it wrote, unless the policy is `letterboxd_wins`.
 6. **Verify** each write by reading it back. After a timeout or crash, read Plex before trying again.
 7. **Preview** by default. A preview never writes to Plex and never records a rating as applied.

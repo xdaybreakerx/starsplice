@@ -25,9 +25,10 @@ class Step(IntEnum):
     """How a film was found. A lower step is a stricter match."""
 
     OVERRIDE = 0
-    TITLE = 1
-    LOOSE = 2
-    NEAR_YEAR = 3
+    FEED_ID = 1
+    TITLE = 2
+    LOOSE = 3
+    NEAR_YEAR = 4
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ class Match:
     films: tuple[Film, ...]
     reason: str
     ambiguous: bool = False
+    # Another rating of the same film and score stands for this one.
+    duplicate: bool = False
 
 
 def match_films(
@@ -45,7 +48,7 @@ def match_films(
     """Return one match for each rating, in order. Overrides map a film link to a TMDB ID."""
     index = _Index(films)
     matches = [index.find(rating, overrides.get(rating.uri)) for rating in ratings]
-    return _settle_rivals(matches)
+    return _settle_rivals(ratings, matches)
 
 
 class _Index:
@@ -68,6 +71,12 @@ class _Index:
             if not copies:
                 return Match(None, (), "the mapped TMDB ID is not in the library")
             return Match(Step.OVERRIDE, tuple(copies), "mapped by you")
+        if rating.tmdb_id is not None:
+            # The feed says which film this is, so a title is never tried.
+            copies = self._copies.get(rating.tmdb_id)
+            if not copies:
+                return Match(None, (), "the feed's TMDB ID is not in the library")
+            return Match(Step.FEED_ID, tuple(copies), "same TMDB ID as the feed")
         if found := self._titles.get((_normalise(rating.title), rating.year)):
             return self._decide(Step.TITLE, found, "same title and year")
         if title := _loose(rating.title):
@@ -96,29 +105,47 @@ class _Index:
         return Match(step, tuple(copies), reason)
 
 
-def _settle_rivals(matches: list[Match]) -> list[Match]:
-    """Let only one rating have each film: the strictest match, and none if two tie."""
+def _settle_rivals(ratings: Sequence[Rating], matches: list[Match]) -> list[Match]:
+    """Let only one rating have each film.
+
+    Two films from the CSV: the strictest match wins, and none if two tie. A film known only from
+    the feed may be one of the CSV's films, so their scores must agree, and then they count once.
+    """
     claims: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
     for position, match in enumerate(matches):
         if match.films and not match.ambiguous:
             claims[_identity(match.films[0])].append(position)
     settled = list(matches)
     for rivals in claims.values():
-        if len(rivals) == 1:
+        # Without a link, a rating may be the same Letterboxd film as one from the CSV.
+        unlinked = [not ratings[position].uri for position in rivals]
+        if any(ratings[position].tied for position in rivals):
+            _refuse(settled, rivals, "the newest ratings of this film differ")
+        elif len(rivals) == 1:
             continue
-        # Every claimed match has a step, so the fallback is only for the type checker.
-        steps = [matches[position].step or Step.OVERRIDE for position in rivals]
-        best = min(steps)
-        for position, step in zip(rivals, steps, strict=True):
-            if step == best and steps.count(best) == 1:
+        elif any(unlinked):
+            if len({ratings[position].score for position in rivals}) > 1:
+                _refuse(settled, rivals, "the CSV and the feed give this film different scores")
                 continue
-            how = "equally well" if step == best else "more closely"
-            settled[position] = replace(
-                matches[position],
-                reason=f"another rating matches the same film {how}",
-                ambiguous=True,
-            )
+            latest = max(rivals, key=lambda position: ratings[position].time)
+            for position in rivals:
+                if position != latest:
+                    settled[position] = replace(matches[position], duplicate=True)
+        else:
+            # Every claimed match has a step, so the fallback is only for the type checker.
+            steps = [matches[position].step or Step.OVERRIDE for position in rivals]
+            best = min(steps)
+            for position, step in zip(rivals, steps, strict=True):
+                if step == best and steps.count(best) == 1:
+                    continue
+                how = "equally well" if step == best else "more closely"
+                _refuse(settled, [position], f"another rating matches the same film {how}")
     return settled
+
+
+def _refuse(matches: list[Match], positions: list[int], reason: str) -> None:
+    for position in positions:
+        matches[position] = replace(matches[position], reason=reason, ambiguous=True)
 
 
 def _identity(film: Film) -> tuple[str, int]:
