@@ -17,7 +17,7 @@ from starsplice.letterboxd import NotAnExport, read_ratings
 from starsplice.plex import Library, PlexError
 from starsplice.ratings import combine, parse_export_time
 from starsplice.report import ReportError, open_report, write_report
-from starsplice.store import Store, open_store
+from starsplice.store import BindingError, Store, open_store
 from starsplice.sync import OUTCOMES, sync
 
 
@@ -71,6 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         MappingError,
         NotAnExport,
         PlexError,
+        BindingError,
         ReportError,
         OSError,
         UnicodeError,
@@ -146,12 +147,19 @@ def _library() -> Library:
 
 def _sync(*, apply: bool, report: Path | None) -> int:
     username = _username()
+    letterboxd_wins = _letterboxd_wins()
+    # Usernames don't depend on case.
+    source = username.lower()
     library = _library()
     feed_failed = False
     # The report is opened first, so that a bad path stops the run before any write.
     with open_report(report) if report else nullcontext() as file:
-        print(f"account: {library.account_name}")
         with open_store(_database()) as store:
+            # Before Letterboxd is asked, and before the poll or any write is stored.
+            store.check(library.identity | ({"username": source} if source else {}))
+            print(f"account: {library.account_name}")
+            if apply:
+                store.bind(library.identity)
             changed = None
             if username:
                 try:
@@ -161,7 +169,9 @@ def _sync(*, apply: bool, report: Path | None) -> int:
                     print(f"starsplice: {error}", file=sys.stderr)
             overrides = store.overrides()
             ratings = combine(store.ratings(), store.feed_ratings(), overrides)
-            results = sync(ratings, library, overrides, apply=apply)
+            results = sync(
+                ratings, library, overrides, store, apply=apply, letterboxd_wins=letterboxd_wins
+            )
         counts = Counter(result.outcome for result in results)
         if not apply:
             print("Preview only. Nothing was written to Plex. Use --apply to write.")
@@ -170,6 +180,8 @@ def _sync(*, apply: bool, report: Path | None) -> int:
                 print(f"{outcome}: {counts[outcome]}")
         near = sum(result.year_differs for result in results)
         print(f"matched with a year that differs by one: {near}")
+        replacing = sum(result.replaces for result in results)
+        print(f"replacing a differing or cleared Plex rating: {replacing}")
         if changed is not None:
             print(f"new or changed feed ratings: {changed}")
         if file:
@@ -185,10 +197,17 @@ def _username() -> str:
     return name
 
 
+def _letterboxd_wins() -> bool:
+    policy = os.environ.get("CONFLICT_POLICY", "").strip() or "preserve"
+    if policy not in ("preserve", "letterboxd_wins"):
+        raise SettingError("CONFLICT_POLICY must be preserve or letterboxd_wins")
+    return policy == "letterboxd_wins"
+
+
 def _poll(username: str, store: Store) -> int:
     """Read the feed and store it. Return the number of new or changed ratings."""
     feed = fetch_feed(username)
-    saved = store.save_poll(feed.viewings, feed.guids, _now())
+    saved = store.save_poll(feed.viewings, feed.guids, _now(), username.lower())
     if feed.malformed:
         entries = "entry that is" if feed.malformed == 1 else "entries that are"
         print(f"starsplice: skipped {feed.malformed} feed {entries} malformed", file=sys.stderr)

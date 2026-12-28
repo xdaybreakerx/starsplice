@@ -1,5 +1,6 @@
 """Decide what each rating needs, and apply it only when asked."""
 
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -7,7 +8,9 @@ from plexapi.video import Movie
 
 from starsplice.letterboxd import Rating
 from starsplice.matching import Film, Step, match_films
-from starsplice.plex import Library, PlexError, current_score, rate, reread
+from starsplice.ownership import CONFLICTS, Verdict, Write, judge
+from starsplice.plex import Library, NoAnswer, PlexError, current_score, rate, reread
+from starsplice.store import Store
 
 OUTCOMES = ("to write", "written", "unchanged", "missing", "ambiguous", "conflicting", "failed")
 
@@ -20,10 +23,49 @@ class Result:
     year_differs: bool
     # The copies of the matched film, or the films that fit an ambiguous rating.
     copies: tuple[tuple[Film, Movie], ...]
+    # It writes, or would write, over a differing or cleared Plex rating.
+    replaces: bool = False
+
+
+# Why a copy's rating is left alone, or what a write replaces.
+KEPT = {
+    Verdict.CHANGED: "a copy's rating was changed in Plex",
+    Verdict.CLEARED: "a copy's rating was cleared in Plex",
+    Verdict.FOREIGN: "a copy has a rating that was never Starsplice's",
+}
+REPLACED = {
+    Verdict.CHANGED: "replaces a rating changed in Plex",
+    Verdict.CLEARED: "replaces a rating cleared in Plex",
+    Verdict.FOREIGN: "replaces a rating that was never Starsplice's",
+    Verdict.UNSENT: "replaces a Plex rating, because an earlier write never arrived",
+}
+
+
+class _ChangedMeanwhile(Exception):
+    """Someone changed or cleared the rating while a write was waiting for its answer."""
+
+    def __init__(self, verdict: Verdict) -> None:
+        super().__init__()
+        self.verdict = verdict
+
+
+@dataclass(frozen=True)
+class _Copy:
+    film: Film
+    movie: Movie
+    verdict: Verdict
+    # Writing to it would override a rating that wasn't Starsplice's to change.
+    replaces: bool
 
 
 def sync(
-    ratings: Sequence[Rating], library: Library, overrides: Mapping[str, int], *, apply: bool
+    ratings: Sequence[Rating],
+    library: Library,
+    overrides: Mapping[str, int],
+    store: Store,
+    *,
+    apply: bool,
+    letterboxd_wins: bool,
 ) -> list[Result]:
     movies = library.films()
     results = []
@@ -31,6 +73,7 @@ def sync(
         if match.duplicate:
             continue
         reason = match.reason
+        replaces = False
         if rating.tied:
             outcome = "ambiguous"
             reason = "the newest ratings of this film differ"
@@ -39,11 +82,16 @@ def sync(
         elif not match.films:
             outcome = "missing"
         else:
-            copies = [movies[film] for film in match.films]
+            matched = [(film, movies[film]) for film in match.films]
             try:
-                outcome = _outcome(rating.score, copies, apply=apply)
-                if outcome == "conflicting":
-                    reason += "; a copy has a different rating in Plex"
+                outcome, notes = _outcome(
+                    rating.score, matched, store, apply=apply, letterboxd_wins=letterboxd_wins
+                )
+                replaces = outcome in ("to write", "written") and bool(notes)
+                reason = "; ".join([reason, *notes])
+            except _ChangedMeanwhile as changed:
+                outcome = "conflicting"
+                reason += f"; {KEPT[changed.verdict]}"
             except PlexError as error:
                 outcome = "failed"
                 reason += f"; {error}"
@@ -54,31 +102,82 @@ def sync(
                 reason,
                 match.step is Step.NEAR_YEAR and not match.ambiguous,
                 tuple((film, movies[film]) for film in match.films),
+                replaces,
             )
         )
     return results
 
 
-def _outcome(score: int, copies: list[Movie], *, apply: bool) -> str:
-    """Treat the copies of one film as one: a conflict in any of them stops every write."""
-    if settled := _settled(score, copies):
-        return settled
+def _outcome(
+    score: int,
+    matched: list[tuple[Film, Movie]],
+    store: Store,
+    *,
+    apply: bool,
+    letterboxd_wins: bool,
+) -> tuple[str, list[str]]:
+    """Treat the copies of one film as one: under preserve, a conflict in any stops every write.
+
+    Return the outcome, and why a rating is kept or what gets replaced.
+    """
+    copies = _judge(score, matched, store, apply=apply)
+    if apply and _settled(copies, letterboxd_wins) is None:
+        # The list of films may be old by now, so compare with each copy again before writing.
+        for _, movie in matched:
+            reread(movie)
+        copies = _judge(score, matched, store, apply=apply)
+    if settled := _settled(copies, letterboxd_wins):
+        kept = {KEPT[c.verdict] for c in copies if c.verdict in CONFLICTS}
+        return settled, sorted(kept) if settled == "conflicting" else []
+    writes = [copy for copy in copies if copy.verdict is not Verdict.SAME]
+    notes = sorted({REPLACED[copy.verdict] for copy in writes if copy.replaces})
     if not apply:
-        return "to write"
-    # The list of films may be old by now, so compare with each copy again before writing.
-    for copy in copies:
-        reread(copy)
-    if settled := _settled(score, copies):
-        return settled
-    for copy in copies:
-        if current_score(copy) != score:
-            rate(copy, score)
-    return "written"
+        return "to write", notes
+    for copy in writes:
+        _write(score, copy, store)
+    return "written", notes
 
 
-def _settled(score: int, copies: list[Movie]) -> str | None:
+def _judge(
+    score: int, matched: list[tuple[Film, Movie]], store: Store, *, apply: bool
+) -> list[_Copy]:
+    copies = []
+    for film, movie in matched:
+        last = store.last_write(film.key, film.tmdb_id)
+        verdict = judge(current_score(movie), score, last)
+        # The score of an unfinished write is there, so it did arrive.
+        if apply and verdict is Verdict.SAME and last and not last.verified and last.score == score:
+            store.verify_write(film.key)
+        replaces = verdict in CONFLICTS or (
+            verdict is Verdict.UNSENT and last is not None and last.replaces
+        )
+        copies.append(_Copy(film, movie, verdict, replaces))
+    return copies
+
+
+def _settled(copies: list[_Copy], letterboxd_wins: bool) -> str | None:
     """Return the outcome if nothing should be written."""
-    current = [current_score(copy) for copy in copies]
-    if any(value not in (None, score) for value in current):
+    if not letterboxd_wins and any(copy.verdict in CONFLICTS for copy in copies):
         return "conflicting"
-    return "unchanged" if all(value == score for value in current) else None
+    return "unchanged" if all(copy.verdict is Verdict.SAME for copy in copies) else None
+
+
+def _write(score: int, copy: _Copy, store: Store) -> None:
+    """Record, write, read back and mark verified. The row stays unverified if anything fails."""
+    before = current_score(copy.movie)
+    write = Write(before, score, verified=False, replaces=copy.replaces)
+    store.start_write(copy.film.key, copy.film.tmdb_id, write, int(time.time()))
+    try:
+        rate(copy.movie, score)
+    except NoAnswer:
+        reread(copy.movie)
+        found = current_score(copy.movie)
+        if found != score:
+            if found != before:
+                verdict = Verdict.CLEARED if found is None else Verdict.CHANGED
+                raise _ChangedMeanwhile(verdict) from None
+            rate(copy.movie, score)
+    reread(copy.movie)
+    if current_score(copy.movie) != score:
+        raise PlexError("Plex didn't keep the rating")
+    store.verify_write(copy.film.key)

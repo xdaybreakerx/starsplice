@@ -1,12 +1,13 @@
-"""Keep the latest Letterboxd ratings from the CSV and the feed in SQLite."""
+"""Keep the Letterboxd ratings and a record of what was written to Plex, in SQLite."""
 
 import sqlite3
-from collections.abc import Iterable, Iterator, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass
 from pathlib import Path
 
 from starsplice.letterboxd import UNDATED, Rating
+from starsplice.ownership import Write
 from starsplice.ratings import Viewing, remember
 
 OVERRIDES = """
@@ -41,6 +42,32 @@ CREATE TABLE IF NOT EXISTS feed_viewings (
 # The viewings in the last poll that succeeded, to notice a gap.
 LAST_POLL = "CREATE TABLE IF NOT EXISTS feed_last_poll (guid TEXT PRIMARY KEY) STRICT"
 
+# The last write to each Plex item. A row counts only while the item has the same TMDB ID.
+WRITES = """
+CREATE TABLE IF NOT EXISTS writes (
+    item_key INTEGER PRIMARY KEY,
+    tmdb_id INTEGER,
+    before REAL,
+    score INTEGER NOT NULL CHECK (score BETWEEN 1 AND 10),
+    written_at INTEGER NOT NULL,
+    verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
+    replaces INTEGER NOT NULL CHECK (replaces IN (0, 1))
+) STRICT
+"""
+
+# The one server, library, account and username this database belongs to.
+BINDING = "CREATE TABLE IF NOT EXISTS binding (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT"
+NAMES = {
+    "server": "Plex server",
+    "library": "Plex library",
+    "account": "Plex account",
+    "username": "Letterboxd username",
+}
+
+
+class BindingError(Exception):
+    """The database belongs elsewhere. The message is safe to show."""
+
 
 @dataclass(frozen=True)
 class Saved:
@@ -55,6 +82,8 @@ class Store:
         connection.execute(OVERRIDES)
         connection.execute(VIEWINGS)
         connection.execute(LAST_POLL)
+        connection.execute(WRITES)
+        connection.execute(BINDING)
         columns = [row[1] for row in connection.execute("PRAGMA table_info(ratings)")]
         if "exported_at" not in columns:
             connection.execute("ALTER TABLE ratings ADD COLUMN exported_at INTEGER")
@@ -82,11 +111,66 @@ class Store:
             for uri, title, year, score, exported in rows
         ]
 
-    def save_poll(self, viewings: Iterable[Viewing], guids: Set[str], now: int) -> Saved:
+    def check(self, values: Mapping[str, str]) -> None:
+        """Refuse a value that differs from the one the database belongs to."""
+        stored = dict(self._connection.execute("SELECT name, value FROM binding"))
+        for name, value in values.items():
+            if stored.get(name, value) != value:
+                raise BindingError(
+                    f"this database belongs to a different {NAMES[name]}:"
+                    " set STARSPLICE_DB to another file"
+                )
+
+    def bind(self, values: Mapping[str, str]) -> None:
+        """Remember each value that isn't stored yet."""
+        with self._connection:
+            self._bind(values)
+
+    def _bind(self, values: Mapping[str, str]) -> None:
+        self._connection.executemany(
+            "INSERT OR IGNORE INTO binding (name, value) VALUES (?, ?)", values.items()
+        )
+
+    def last_write(self, item_key: int, tmdb_id: int | None) -> Write | None:
+        row = self._connection.execute(
+            "SELECT before, score, verified, replaces FROM writes"
+            " WHERE item_key = ? AND tmdb_id IS ?",
+            [item_key, tmdb_id],
+        ).fetchone()
+        return None if row is None else Write(row[0], row[1], bool(row[2]), bool(row[3]))
+
+    def start_write(self, item_key: int, tmdb_id: int | None, write: Write, now: int) -> None:
+        """Record a write before it's sent, so that a crash can be recovered from."""
+        with self._connection:
+            self._connection.execute(
+                "INSERT OR REPLACE INTO writes"
+                " (item_key, tmdb_id, before, score, written_at, verified, replaces)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    item_key,
+                    tmdb_id,
+                    write.before,
+                    write.score,
+                    now,
+                    write.verified,
+                    write.replaces,
+                ],
+            )
+
+    def verify_write(self, item_key: int) -> None:
+        with self._connection:
+            self._connection.execute(
+                "UPDATE writes SET verified = 1 WHERE item_key = ?", [item_key]
+            )
+
+    def save_poll(
+        self, viewings: Iterable[Viewing], guids: Set[str], now: int, username: str
+    ) -> Saved:
         """Store one successful poll, all of it or nothing. Nothing is ever removed."""
         changed = 0
         with self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
+            self._bind({"username": username})
             previous = {
                 guid for (guid,) in self._connection.execute("SELECT guid FROM feed_last_poll")
             }

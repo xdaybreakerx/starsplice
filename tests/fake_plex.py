@@ -70,6 +70,13 @@ class FakePlex:
     failing_writes: set[int] = field(default_factory=set)
     # Ratings given elsewhere after the list of films was sent, seen when one film is read.
     rated_meanwhile: dict[int, float] = field(default_factory=dict)
+    # Writes that get no answer, in order: True stores the rating first, False doesn't.
+    lost: list[bool] = field(default_factory=list)
+    # Called while such a write is still waiting for its answer.
+    on_lost: Callable[[], None] = lambda: None
+    server_id: str = "fake-server"
+    library_uuid: str = "invented-library-uuid"
+    account_id: int = 1001
     # What plex.tv says about the account's access to this server.
     owned: bool = True
     resource_id: str = "fake-server"
@@ -86,12 +93,15 @@ class FakePlex:
     def writes(self) -> list[str]:
         return [path for method, path in self.requests if method != "GET"]
 
-    def respond(self, method: str, target: str, headers: Message[str, str]) -> Reply:
+    def film(self, key: int) -> Film:
+        return next(film for film in self.films if film.key == key)
+
+    def respond(self, method: str, target: str, headers: Message[str, str]) -> Reply | None:
         self.requests.append((method, target))
         self.received.append(f"{target} {dict(headers)}")
         url = urlsplit(target)
         if (method, url.path) == ("GET", "/identity"):
-            return 200, '<MediaContainer machineIdentifier="fake-server" version="1.0"/>'
+            return 200, f'<MediaContainer machineIdentifier="{self.server_id}" version="1.0"/>'
         token = headers.get("X-Plex-Token")
         # The account token is accepted too, so only a test of what was sent can catch a leak.
         accepted = token in (SERVER_TOKEN, ACCOUNT_TOKEN)
@@ -101,17 +111,21 @@ class FakePlex:
             return self.refuse, ""
         if (method, url.path) == ("PUT", "/:/rate"):
             query = parse_qs(url.query)
-            film = next(film for film in self.films if str(film.key) == query["key"][0])
+            film = self.film(int(query["key"][0]))
             if film.key in self.failing_writes:
                 return 500, ""
-            if not self.ignore_writes:
+            stored = self.lost.pop(0) if self.lost else None
+            if stored is not False and not self.ignore_writes:
                 film.rating = float(query["rating"][0])
+            if stored is not None:
+                self.on_lost()
+                return None
             return 200, ""
         if method != "GET":
             return 405, ""
         if url.path == "/":
             return 200, (
-                '<MediaContainer machineIdentifier="fake-server" version="1.0"'
+                f'<MediaContainer machineIdentifier="{self.server_id}" version="1.0"'
                 ' friendlyName="Server Said Name" myPlexUsername="the-owner"/>'
             )
         if url.path == "/library":
@@ -120,7 +134,8 @@ class FakePlex:
             return 200, '<MediaContainer identifier="com.plexapp.plugins.library"/>'
         if url.path.rstrip("/") == "/library/sections":
             sections = "".join(
-                f'<Directory key="{key}" type="{kind}" title={quoteattr(title)}/>'
+                f'<Directory key="{key}" type="{kind}" title={quoteattr(title)}'
+                f' uuid="{self.library_uuid}-{key}"/>'
                 for key, (kind, title) in enumerate(self.libraries, start=1)
             )
             return 200, f"<MediaContainer>{sections}</MediaContainer>"
@@ -143,7 +158,7 @@ class FakePlex:
         path = urlsplit(target).path
         if (method, path) == ("GET", "/api/v2/user"):
             return 200, (
-                f'<user username="{ACCOUNT_NAME}" title="{ACCOUNT_NAME}"'
+                f'<user id="{self.account_id}" username="{ACCOUNT_NAME}" title="{ACCOUNT_NAME}"'
                 f' authToken="{ACCOUNT_TOKEN}" scrobbleTypes="1">'
                 '<subscription active="0"/><profile/></user>'
             )
@@ -161,10 +176,15 @@ class FakePlex:
 
 
 @contextmanager
-def _serve(respond: Callable[[str, str, Message[str, str]], Reply]) -> Iterator[str]:
+def _serve(respond: Callable[[str, str, Message[str, str]], Reply | None]) -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def reply(self) -> None:
-            status, body = respond(self.command, self.path, self.headers)
+            answer = respond(self.command, self.path, self.headers)
+            # No answer at all: the connection just closes.
+            if answer is None:
+                self.close_connection = True
+                return
+            status, body = answer
             self.send_response(status)
             # A redirect's body is where it points.
             if 300 <= status < 400:

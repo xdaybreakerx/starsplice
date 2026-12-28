@@ -444,7 +444,8 @@ def test_a_database_from_the_current_version_keeps_working(tmp_path: Path) -> No
         assert poll(tmp_path, plex, box, "--apply").returncode == 0
         assert scores(plex) == {10: 7.0}
     load(tmp_path, OLD, (TITLE, "5"))
-    with fake_plex(harbour()) as plex:
+    # Plex still has what the run above wrote, so the newer rating may replace it.
+    with fake_plex(Film(10, TITLE, 2001, rating=7, tmdb_id=5)) as plex:
         assert run(tmp_path, "sync", "--apply", plex=plex).returncode == 0
         assert scores(plex) == {10: 10.0}
 

@@ -18,8 +18,8 @@ Starsplice is a small, open-source, self-hosted command-line tool and Docker con
 | Account | Ratings belong to the account of the Plex account token. Starsplice identifies it with plex.tv and connects with that account's access token for the server. There is no user switching. `check` shows the account and whether it owns the server or has shared access |
 | Scale | Letterboxd 0.5–5 stars become Plex 1–10. Stored as whole half-stars |
 | Matching | Exact TMDB ID for RSS. For the CSV, the steps in item 4. Never a similar-title or title-only match |
-| Several copies | Every copy with the same TMDB ID in the chosen library gets the rating. The conflict policy covers them together: with `preserve`, a differing rating on one copy stops every write |
-| Conflicts | `CONFLICT_POLICY=preserve` (default) keeps a differing Plex rating and reports it. `letterboxd_wins` replaces it |
+| Several copies | Every copy with the same TMDB ID in the chosen library gets the rating. The conflict policy covers them together: with `preserve`, a conflict on one copy stops every write |
+| Conflicts | `CONFLICT_POLICY=preserve` (default) keeps a rating that was changed or cleared in Plex, or that Starsplice never wrote, and reports it. `letterboxd_wins` replaces it. An empty value means the default, and anything else is refused before any request |
 | Writes | Off by default. `sync --apply` allows one run, `APPLY_ENABLED=true` allows unattended runs |
 | Removed ratings | Never cleared from Plex |
 | Watched state | Never changed |
@@ -52,12 +52,19 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
     5. The same comparison, with a year that differs by exactly one, for films with a TMDB ID. Count these matches separately.
 
     Films with different TMDB IDs found by one step are ambiguous. A film without an ID counts on its own. If two films in the CSV lead to one film, the earlier step wins and a tie writes neither. If a film known only from the feed and one in the CSV lead to one film, they are written only if their scores agree, and count once. Otherwise both are ambiguous. Report missing and ambiguous films, keep their ratings and try again on each sync.
-5. **Compare** with Plex before every write. An equal rating needs no write. Update a rating Starsplice wrote earlier only if it is still the value it wrote, unless the policy is `letterboxd_wins`.
-6. **Verify** each write by reading it back. After a timeout or crash, read Plex before trying again.
-7. **Preview** by default. A preview never writes to Plex and never records a rating as applied.
+5. **Compare** with Plex before every write. Starsplice records one row for each Plex item it writes to, identified by Plex's item key and the film's TMDB ID, which may be absent. A row doesn't apply if either differs. For each copy:
+    - A rating equal to the wanted score needs no write. It isn't taken as Starsplice's: no row is created.
+    - No rating and no row: write it.
+    - A rating equal to the score in its row was written by Starsplice, so it may be updated.
+    - If the row is unverified and Plex has the value from before the write, the write never arrived, so it may be written.
+    - Anything else is a conflict: changed in Plex, cleared in Plex, or never Starsplice's. The report says which.
+
+    Under `preserve`, a conflict in any copy stops every write for that film. Under `letterboxd_wins`, the score is written over any conflict, and the summary counts these ratings in previews and applied runs. It never affects a missing or ambiguous film.
+6. **Verify** each write by reading it back. Before the write, save its row with the value Plex had, the new score, the time and "not verified". Mark it verified after the read back. If a write gets no answer, read the item first. If it has the score, the write arrived. If it has the old value, try once more. Any other value is a conflict. If the read or the second write fails, the rating has failed and the next run tries again. An HTTP error status isn't retried.
+7. **Preview** by default. A preview never writes to Plex and never changes the record of writes.
 8. **Report** counts of written, unchanged, missing, ambiguous, conflicting and failed ratings, with a CSV or JSON report on request. `status` shows the last successful poll and sync.
 9. **Protect privacy.** Routine logs hold no tokens or film titles. There is no telemetry.
-10. **Fail closed** on a token plex.tv rejects, an account without access to the server, a shared account on a server that allows access without sign-in, a missing, repeated or non-film library, and a different server or account from the one the database was created for.
+10. **Fail closed** on a token plex.tv rejects, an account without access to the server, a shared account on a server that allows access without sign-in, a missing, repeated or non-film library. A database belongs to one server, library, Plex account and Letterboxd username. The first `sync --apply` stores the first three before any write. The first successful poll stores the username, in lower case, with the poll. Every later `sync`, previews included, refuses a different one and never prints the IDs or username.
 11. **Run unattended** with `serve`: one process at a time per database, clean shutdown on SIGTERM, and retries with a limit.
 12. **Ship** a non-root container without published ports, with a Compose example. The token comes from a file or an environment variable.
 
