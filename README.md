@@ -16,7 +16,7 @@ mise run setup
 
 ## Run
 
-Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` must be a Plex account token. A server's own access token won't work. The token decides whose ratings change.
+Set the values listed in `.env.example` in your shell. `PLEX_TOKEN` must be a Plex account token, because plex.tv has to recognise it. The token decides whose ratings change.
 
 Starsplice contacts plex.tv to identify the account. Then it connects to `PLEX_URL` with the access token plex.tv gives that account for your server.
 
