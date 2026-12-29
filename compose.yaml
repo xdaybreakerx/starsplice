@@ -1,4 +1,4 @@
-# Starsplice with Docker Compose. See "Install" in README.md.
+# Starsplice with Docker Compose. See docs/installation.md.
 services:
   starsplice:
     # To build from a clone instead, see compose.build.yaml.
