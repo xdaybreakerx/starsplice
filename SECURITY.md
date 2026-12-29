@@ -19,7 +19,7 @@ Only the latest release gets fixes. Update before you report, if you can.
 - It doesn't write either token to the database, the report or the log. It sends neither to Letterboxd. It has no telemetry.
 - With an `http://` address in `PLEX_URL`, the token for your server crosses your network unencrypted. Use `https://` if you don't trust the network.
 
-The token file holds the token as plain text. Keep it readable only by the container's user, and keep copies and backups of it private.
+A token file, or a compose file with `PLEX_TOKEN` in it, holds the token as plain text. Keep it private, along with any copies and backups. With `PLEX_TOKEN`, anyone who can inspect the container can read it too. A [token file](docs/installation.md#keep-the-token-in-a-file) avoids that.
 
 ## What else is private
 

@@ -123,12 +123,22 @@ def version() -> str:
     return str(project["project"]["version"])
 
 
-@pytest.mark.parametrize("name", ["compose.yaml", "README.md"])
+# Each of these names the image, so a version dropped from one is noticed.
+NAMING = ["compose.yaml", "README.md", "docs/installation.md", "docs/maintenance.md"]
+# Every other page people read. RELEASING.md and SPEC.md write about tags in general.
+PAGES = sorted(
+    f"docs/{page.name}"
+    for page in (ROOT / "docs").glob("*.md")
+    if page.name not in ("RELEASING.md", "SPEC.md")
+)
+
+
+@pytest.mark.parametrize("name", sorted({*NAMING, *PAGES, "SECURITY.md"}))
 def test_the_examples_name_this_version(name: str) -> None:
     text = (ROOT / name).read_text(encoding="utf-8")
     used = re.findall(rf"{IMAGE}:([\w.-]+)", text)
-    assert used
-    assert set(used) == {version()}
+    assert used or name not in NAMING
+    assert set(used) <= {version()}
     downloads = re.findall(r"raw\.githubusercontent\.com/[\w-]+/starsplice/([\w.-]+)/", text)
     assert set(downloads) <= {f"v{version()}"}
 
@@ -147,8 +157,8 @@ def printed() -> Iterator[str]:
 
 
 def test_troubleshooting_quotes_real_messages() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    section = readme.split("\n## Troubleshooting\n")[1].split("\n## ")[0]
+    page = (ROOT / "docs/troubleshooting.md").read_text(encoding="utf-8")
+    section = page.split("\n## Messages\n")[1].split("\n## ")[0]
     quoted = re.findall(r"^\| `([^`]+)`", section, re.M)
     assert len(quoted) > 20
     texts = list(printed())

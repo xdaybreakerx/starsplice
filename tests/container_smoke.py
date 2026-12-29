@@ -3,16 +3,20 @@
 `mise run smoke` runs this. It isn't named test_*, so `mise run check` leaves it alone.
 
 The test copies the files Git would put in a fresh clone into a temporary folder, then does there
-what the README says: it makes the secret file, the data folder and .env. A test-only override file
-changes nothing but the image's name, the network and where the requests go. The README's stack for
-Portainer and Unraid is run too, with its folder and container name swapped. Everything it creates
-in Docker starts with starsplice-test- and is removed at the end.
+what docs/installation.md says: it makes the secret file, the data folder and .env. A test-only
+override file changes nothing but the image's name, the network and where the requests go. Its stack
+for Portainer and Unraid is run too, with its folder and container name swapped. The README's quick
+start is run as written, with invented values and its container name swapped, followed by its own
+commands and those in docs/maintenance.md for back up and restore. Everything it creates in Docker
+starts with starsplice-test- and is removed at the end.
 """
 
 import io
 import json
 import os
+import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -30,6 +34,7 @@ from fake_plex import SERVER_TOKEN, FakePlex, Film, fake_plex
 ROOT = Path(__file__).parent.parent
 SERVICE = "starsplice"
 TITLE = "Paper Harbour"
+IMAGE = "ghcr.io/xdaybreakerx/starsplice"
 # The machine field of an ELF file.
 ELF_MACHINE = {"amd64": 62, "arm64": 183}
 
@@ -106,7 +111,7 @@ class Stack:
     token: str
 
     def own(self, path: Path, owner: str) -> None:
-        """Give a folder or file to a user, as the README does with sudo."""
+        """Give a folder or file to a user, as the docs do with sudo."""
         # Root, but only inside a container that sees nothing but this path.
         docker(
             "run", "--rm", "--network=none", "--user=0:0", f"--volume={path}:/given",
@@ -561,15 +566,16 @@ def test_compose_pulls_a_release_unless_told_to_build(stack: Stack) -> None:
     assert images() == ["starsplice:local"]
 
 
-def stack_example(readme: str) -> str:
-    """The stack in the README's section for Portainer and Unraid."""
-    after = readme.split("\n<!-- stack -->\n```yaml\n")
+def example(page: str, marker: str) -> str:
+    """The compose file that follows a marker in a page."""
+    after = page.split(f"\n<!-- {marker} -->\n```yaml\n")
     assert len(after) == 2
     return after[1].split("\n```\n")[0] + "\n"
 
 
 def test_the_stack_example_previews_only(stack: Stack, tmp_path: Path) -> None:
-    text = stack_example((stack.clone / "README.md").read_text(encoding="utf-8"))
+    page = (stack.clone / "docs/installation.md").read_text(encoding="utf-8")
+    text = example(page, "stack")
     assert "build:" not in text
     # The folder and the container's name are swapped, and nothing else.
     folder = tmp_path / "appdata"
@@ -634,7 +640,7 @@ networks:
             assert found["Config"]["User"] == "99:100"
             assert "APPLY_ENABLED=false" in found["Config"]["Env"]
 
-            # As the README says: put the export in the data folder and import it.
+            # Put an export in the data folder and import it.
             docker(
                 "run", "--rm", "--network=none", "--user=99:100", f"--volume={data}:/data",
                 "--entrypoint=sh", stack.image, "-c",
@@ -659,3 +665,126 @@ networks:
             compose("down", "--volumes", "--remove-orphans", check=False)
             stack.own(data, f"{os.getuid()}:{os.getgid()}")
             stack.own(secret, f"{os.getuid()}:{os.getgid()}")
+
+
+def blocks(page: str) -> list[str]:
+    """Each command in a page's shell blocks, with continued lines joined."""
+    found = re.findall(r"^```sh\n(.*?)^```$", page, re.M | re.S)
+    return [line for block in found for line in block.replace("\\\n", "").splitlines()]
+
+
+def test_the_quick_start_works_as_written(stack: Stack, tmp_path: Path) -> None:
+    readme = (stack.clone / "README.md").read_text(encoding="utf-8")
+    maintenance = (stack.clone / "docs/maintenance.md").read_text(encoding="utf-8")
+    text = example(readme, "quickstart")
+    assert "build:" not in text
+    name = f"{stack.prefix}-quick"
+    (tmp_path / "ratings.csv").write_text(
+        "Date,Name,Year,Letterboxd URI,Rating\n"
+        f"2024-01-02,{TITLE},2001,https://boxd.it/test1,3.5\n",
+        encoding="utf-8",
+    )
+
+    with fake_plex(Film(10, TITLE, 2001, tmdb_id=5), address=stack.address) as plex:
+        plex.account_token = stack.token
+        seen = {url: url.replace(stack.address, stack.host, 1) for url in (plex.url, plex.tv_url)}
+        # The values a reader fills in, and the container's name. Nothing else.
+        for old, new in (
+            ('"http://192.168.1.10:32400"', f'"{seen[plex.url]}"'),
+            ('"your-plex-token"', f'"{stack.token}"'),
+            ("container_name: starsplice\n", f"container_name: {name}\n"),
+        ):
+            assert old in text
+            text = text.replace(old, new)
+        (tmp_path / "compose.yaml").write_text(text, encoding="utf-8")
+        (tmp_path / "test.override.yaml").write_text(
+            f"""\
+services:
+  {SERVICE}:
+    image: {stack.image}
+    environment:
+      PYTHONPATH: /redirect
+      FAKE_HOST: {stack.host}
+      FAKE_PLEX_TV: {seen[plex.tv_url]}
+    volumes:
+      - {stack.clone / "tests/redirect"}:/redirect:ro
+    extra_hosts:
+      - plex.tv:127.0.0.1
+      - letterboxd.com:127.0.0.1
+networks:
+  default:
+    name: {stack.network}
+    external: true
+""",
+            encoding="utf-8",
+        )
+
+        def run(line: str) -> str:
+            """Run a command from the docs, on this test's files and container."""
+            words = shlex.split(line.replace("$PWD", str(tmp_path)), comments=True)
+            if words[:2] == ["docker", "compose"]:
+                words[2:2] = [
+                    "--project-name", name, "--project-directory", str(tmp_path),
+                    "--file", str(tmp_path / "compose.yaml"),
+                    "--file", str(tmp_path / "test.override.yaml"),
+                ]  # fmt: skip
+            before = ""
+            for index, word in enumerate(words):
+                # The container, where the command names it rather than the program or service.
+                if word == SERVICE and before in ("exec", "--volumes-from"):
+                    words[index] = name
+                elif word.startswith("starsplice:/"):
+                    words[index] = word.replace(SERVICE, name, 1)
+                elif word.startswith(f"{IMAGE}:"):
+                    words[index] = stack.image
+                before = word
+            return command(*words, cwd=tmp_path).stdout
+
+        def ran() -> bool:
+            return "preview: " in docker("logs", name)
+
+        quick = blocks(readme.split("\n## Quick start\n")[1].split("\n## ")[0])
+        assert quick[0] == "docker compose up -d"
+        try:
+            run(quick[0])
+            # So that the import doesn't meet the first run.
+            wait_for(ran, "the first run")
+            healthy(name)
+            shown = [run(line) for line in quick[1:]]
+            assert "library: Movies (1 films)" in shown[0]
+            assert "imported: 1" in shown[2]
+            assert "to write: 1," in shown[3].replace("\n", ",")
+            assert TITLE in (tmp_path / "report.csv").read_text(encoding="utf-8")
+            assert plex.writes == []
+            found = inspect(name)
+            assert found["Config"]["User"] == "1000:1000"
+            assert not found["HostConfig"]["PortBindings"]
+            assert found["HostConfig"]["ReadonlyRootfs"]
+
+            # Turn on writes.
+            old = 'APPLY_ENABLED: "false"'
+            assert old in text
+            enabled = text.replace(old, 'APPLY_ENABLED: "true"')
+            (tmp_path / "compose.yaml").write_text(enabled, encoding="utf-8")
+            run(quick[0])
+            wait_for(lambda: "applied: written: 1," in docker("logs", name), "the write")
+            assert plex.film(10).rating == 7
+
+            # Back up, lose the volume and restore it.
+            for section in ("Back up", "Restore"):
+                part = maintenance.split(f"\n## {section}\n")[1].split("\n## ")[0]
+                for line in blocks(part):
+                    run(line)
+            healthy(name)
+            restored = run("docker exec starsplice starsplice sync")
+            assert "unchanged: 1" in restored
+            assert "conflicting: 0" in restored
+            assert len(plex.writes) == 1
+        finally:
+            command(
+                "docker", "compose", "--project-name", name, "--project-directory", str(tmp_path),
+                "--file", str(tmp_path / "compose.yaml"),
+                "--file", str(tmp_path / "test.override.yaml"),
+                "down", "--volumes", "--remove-orphans",
+                check=False,
+            )  # fmt: skip

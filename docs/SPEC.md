@@ -81,7 +81,7 @@ The feed is therefore not a complete history. Ratings without a diary entry, edi
     - The health check is `status --check`, and SIGTERM stops it at once.
     - The image holds no tokens, tests or build tools.
     - The token comes from `PLEX_TOKEN`, or from the file that `PLEX_TOKEN_FILE` names, without the space around it. Setting both is an error. A missing, unreadable, empty or oversized file gives one line that never shows its contents. This applies to every command that needs the token.
-    - `compose.yaml` uses the published image, pinned to a version. `compose.build.yaml` builds it from a clone instead. The README has a stack for Portainer and Unraid.
+    - `compose.yaml` uses the published image, pinned to a version. `compose.build.yaml` builds it from a clone instead. The README's quick start is one stack that also works in Portainer and Unraid, with the token in `PLEX_TOKEN` and a named volume for the database. `docs/installation.md` has one with a token file and chosen folders.
 13. **Release** by pushing a tag `vX.Y.Z`, which is the owner's approval:
     - The tag must be `v` and the version in `pyproject.toml`, on a commit on `main`. `mise run verify` must pass on that commit first.
     - One image for linux/amd64 and linux/arm64 goes to `ghcr.io/xdaybreakerx/starsplice` as `X.Y.Z`, `X.Y` and `latest`. A pre-release (`X.Y.ZrcN`, `aN`, `bN`) gets only its own version. `X.Y` and `latest` never move back to an older release.

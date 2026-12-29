@@ -17,7 +17,7 @@ Do these in order.
 
 ## Each release
 
-1. In a pull request, set the version in `pyproject.toml`, run `uv lock`, and put the same version in `compose.yaml` and `README.md`. A test fails if one is missed. For the first release, `0.1.0` is already set. Remove the block marked `pre-release` in `README.md`.
+1. In a pull request, set the version in `pyproject.toml`, run `uv lock`, and put the same version in `compose.yaml`, `README.md` and the pages in `docs` that name the image. A test fails if one is missed. For the first release, `0.1.0` is already set.
 2. Merge it, and make the dry run on `main`. Until the tag is published, `main` names an image that doesn't exist, so tag soon.
 3. Tag the commit on `main` and push the one tag:
 
