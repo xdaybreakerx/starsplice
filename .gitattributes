@@ -1,0 +1,40 @@
+# Default to LF line endings on text files.
+* text=auto eol=lf
+
+# Shell scripts and extensionless bash scripts must keep LF.
+*.sh text eol=lf
+*.bash text eol=lf
+.agents/skills/deliver/scripts/prove text eol=lf
+
+# Preserve Markdown two-space hard line breaks when checking diffs.
+*.md text eol=lf whitespace=-blank-at-eol
+
+# Windows script exceptions.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Preserve exact bytes for test fixtures.
+fixtures/** -text -eol -whitespace
+tests/fixtures/** -text -eol -whitespace
+
+# Generated lockfiles (keep LF, mark generated in diffs).
+uv.lock text eol=lf linguist-generated=true
+mise.lock text eol=lf linguist-generated=true
+
+# Binary files.
+*.db binary -eol
+*.sqlite binary -eol
+*.sqlite3 binary -eol
+*.zip binary -eol
+*.tar binary -eol
+*.gz binary -eol
+*.xz binary -eol
+*.whl binary -eol
+*.png binary -eol
+*.jpg binary -eol
+*.jpeg binary -eol
+*.gif binary -eol
+*.ico binary -eol
+*.webp binary -eol
+*.pdf binary -eol
