@@ -12,6 +12,12 @@ This is a one-person project, so there is no promised response time.
 
 Only the latest release gets fixes. Update before you report, if you can.
 
+## Optional local secret scanning
+
+The repository includes an optional pre-commit hook for scanning staged changes. Install
+pre-commit and Gitleaks, then run `pre-commit install`. The hook uses the `gitleaks`
+executable on your `PATH`; CI also scans the repository history.
+
 ## What Starsplice does with your Plex token
 
 - It reads the token from `PLEX_TOKEN`, or from the file that `PLEX_TOKEN_FILE` names.
