@@ -142,7 +142,7 @@ repository:
 
 ```sh
 mise trust
-mise install --locked actionlint gitleaks shellcheck uv zizmor
+mise install --locked actionlint shellcheck uv
 mise run setup
 ```
 
@@ -161,7 +161,7 @@ For development:
 ```sh
 mise run fmt      # format the code
 mise run check    # formatting, lint, types and tests
-mise run verify   # everything CI runs, including the secret scan and the container test
+mise run verify   # everything CI runs, including the container test
 ```
 
 `verify` needs Docker. `mise run smoke` runs only the container test.

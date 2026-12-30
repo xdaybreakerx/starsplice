@@ -9,7 +9,11 @@ Start at the requested stage. A request to plan, review or audit ends there. Rea
 
 ## Agree on the outcome
 
-Record the issue, non-goals, observable acceptance checks and stop condition. Use one branch and worktree per independent change. Group reports with the same likely cause before assigning work. Keep dependent changes ordered. One writer owns each branch.
+Use the owning repository's issue as the durable work record instead of keeping a separate local queue or project board. Keep raw transcripts, source data and sensitive local context out of issues.
+
+Use `.github/ISSUE_TEMPLATE/task.yml` for new tasks (outcome, non-goals, dependencies and verification). Set the native GitHub Type (`Task`, `Bug` or `Feature`), a work category or area label, and **exactly one** shared priority label (`priority: high`, `priority: normal` or `priority: later`), then verify those fields after filing. Preserve owner holds (`needs-human`) and existing gates.
+
+Record the issue, non-goals, observable acceptance checks and stop condition. On ambiguous tasks, restate the goal, non-goals and invariants in your own words before editing. Answer open design questions with small prototypes instead of overcooking abstract plans, and delete temporary plan files when done. Use one branch and worktree per independent change. Group reports with the same likely cause before assigning work. Keep dependent changes ordered. One writer owns each branch.
 
 | Mode             | Stop at                                                                                                                                                  |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -24,7 +28,7 @@ A mode never grants access or overrides repository rules. Respect the host's res
 1. Reproduce a bug on the base, or state what new observable result will establish success. Keep the failing example. Prefer a regression test that fails before and passes after.
 2. Make the smallest complete change. Run focused checks while editing. Exercise the changed path in the real product using the project's verification guide. A build alone cannot demonstrate behaviour.
 3. From the clean, committed repository root run `bash .agents/skills/deliver/scripts/prove run`. It runs `mise run verify` and records the tested commit locally. Record separate application evidence and anything skipped. Use a fresh copy for a nested starter.
-4. If publishing is in scope, open a conventional PR with the issue, behaviour, evidence, limitations and rollback. Watch checks when requested. Reproduce failures before changing code. Never weaken a check to finish the task.
+4. If publishing is in scope, open a conventional PR linked to the issue (`Refs #N` while in progress, `Closes #N` when complete) with the behaviour, evidence, limitations and rollback. Post a sanitized handoff comment on the issue when stopping or handing off. Watch checks when requested. Reproduce failures before changing code. Never weaken a check to finish the task.
 
 ## Review and land
 

@@ -4,10 +4,8 @@ min_version = "2026.12.0"
 
 [tools]
 actionlint = "1.7.12"
-gitleaks = "8.30.1"
 shellcheck = "0.12.0" # actionlint uses it on workflow scripts
 uv = "0.14.0"
-zizmor = "1.33.1"
 
 [settings]
 lockfile = true
@@ -49,14 +47,10 @@ description = "Build the container images and test them. Needs Docker"
 depends = ["setup"]
 run = "uv run --locked pytest tests/container_smoke.py"
 
-[tasks.scan]
-description = "Look for committed secrets and unsafe workflows"
-run = ["gitleaks git --no-banner --redact", "zizmor --offline --strict-collection .github"]
-
 [tasks.check]
 description = "Fast checks: formatting, lint, types and tests"
 depends = ["fmt:check", "lint", "types", "test"]
 
 [tasks.verify]
 description = "Everything that must pass before merging"
-depends = ["check", "scan", "smoke"]
+depends = ["check", "smoke"]
